@@ -17,48 +17,42 @@ st.set_page_config(
 # 🔤 CSS สไตล์ Soft UI ที่รองรับทั้ง Light & Dark Mode
 st.markdown(
     """
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Prompt:wght@300;400;500;600&display=swap');
-    
-    html, body, [class*="css"] { 
-        font-family: 'Poppins', 'Prompt', sans-serif !important; 
-    }
-    
-    h1, h2, h3 { font-weight: 700; color: var(--text-color); }
-    
-    .stButton>button { 
-        border-radius: 12px; 
-        font-weight: 500; 
-        padding: 10px; 
-        border: 1px solid var(--border-color);
-        background-color: var(--secondary-background-color);
-        color: var(--text-color);
-        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
-        transition: all 0.3s ease;
-    }
-    .stButton>button:hover {
-        border-color: #f9744b;
-        color: #f9744b;
-        transform: translateY(-2px);
-    }
-    
-    .quick-add-text { font-size: 18px; font-weight: 600; margin-bottom: 8px; color: var(--text-color); opacity: 0.9; }
-    
-    .metric-card { 
-        background-color: var(--secondary-background-color); 
-        padding: 24px; 
-        border-radius: 20px; 
-        text-align: left; 
-        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.04); 
-        border: 1px solid var(--border-color);
-        margin-bottom: 1rem;
-    }
-    .metric-title { font-size: 15px; font-weight: 500; opacity: 0.7; margin-bottom: 5px; color: var(--text-color); }
-    .metric-value { color: var(--text-color); font-size: 32px; font-weight: 700; margin: 0; line-height: 1.2; }
-    .metric-currency { color: var(--text-color); opacity: 0.5; font-size: 14px; font-weight: 500; margin-top: 5px; }
-    
-    input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-    </style>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&family=Prompt:wght@300;400;500;600&display=swap');
+html, body, [class*="css"] {
+    font-family: 'Poppins', 'Prompt', sans-serif !important;
+}
+h1, h2, h3 { font-weight: 700; color: var(--text-color); }
+.stButton>button {
+    border-radius: 12px;
+    font-weight: 500;
+    padding: 10px;
+    border: 1px solid var(--border-color);
+    background-color: var(--secondary-background-color);
+    color: var(--text-color);
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);
+    transition: all 0.3s ease;
+}
+.stButton>button:hover {
+    border-color: #f9744b;
+    color: #f9744b;
+    transform: translateY(-2px);
+}
+.quick-add-text { font-size: 18px; font-weight: 600; margin-bottom: 8px; color: var(--text-color); opacity: 0.9; }
+.metric-card {
+    background-color: var(--secondary-background-color);
+    padding: 24px;
+    border-radius: 20px;
+    text-align: left;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.04);
+    border: 1px solid var(--border-color);
+    margin-bottom: 1rem;
+}
+.metric-title { font-size: 15px; font-weight: 500; opacity: 0.7; margin-bottom: 5px; color: var(--text-color); }
+.metric-value { color: var(--text-color); font-size: 32px; font-weight: 700; margin: 0; line-height: 1.2; }
+.metric-currency { color: var(--text-color); opacity: 0.5; font-size: 14px; font-weight: 500; margin-top: 5px; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+</style>
 """,
     unsafe_allow_html=True,
 )
@@ -79,7 +73,7 @@ default_sort_idx = (
     SORT_MODES.index(saved_sort_mode) if saved_sort_mode in SORT_MODES else 1
 )
 
-# 🎉 ระบบแสดง Pop-up แจ้งเตือนเมื่อบันทึกรายการสำเร็จ (รองรับทั้งรายการเดี่ยวและบิลรวม)
+# 🎉 ระบบแสดง Pop-up แจ้งเตือนเมื่อบันทึกรายการสำเร็จ (HTML บรรทัดเดียว ป้องกันกล่องโค้ด)
 if hasattr(st, "dialog"):
 
   @st.dialog("✅ บันทึกรายการสำเร็จ!")
@@ -127,20 +121,18 @@ if hasattr(st, "dialog"):
           + "</div>"
       )
 
-    st.markdown(
-        f"""
-        <div style='text-align: center; padding: 12px 0;'>
-            <div style='font-size: 50px; margin-bottom: 4px;'>🎉</div>
-            <h2 style='color: #2a9d8f; margin: 0;'>฿{info['amt']:,.2f}</h2>
-            {disc_html}
-            <p style='font-size: 16px; font-weight: 600; margin: 8px 0 4px 0;'>{info['type']} • {info['cat']}</p>
-            <p style='font-size: 14px; opacity: 0.7; margin: 0;'>💳 กระเป๋า: {info['wallet']}</p>
-            {note_html}
-            {items_html}
-        </div>
-        """,
-        unsafe_allow_html=True,
+    modal_html = (
+        "<div style='text-align: center; padding: 12px 0;'>"
+        "<div style='font-size: 50px; margin-bottom: 4px;'>🎉</div>"
+        f"<h2 style='color: #2a9d8f; margin: 0;'>฿{info['amt']:,.2f}</h2>"
+        f"{disc_html}"
+        "<p style='font-size: 16px; font-weight: 600; margin: 8px 0 4px 0;'>"
+        f"{info['type']} • {info['cat']}</p>"
+        "<p style='font-size: 14px; opacity: 0.7; margin: 0;'>"
+        f"💳 กระเป๋า: {info['wallet']}</p>"
+        f"{note_html}{items_html}</div>"
     )
+    st.markdown(modal_html, unsafe_allow_html=True)
     if st.button("ตกลง (ปิดหน้าต่าง)", use_container_width=True):
       st.rerun()
 
@@ -1187,23 +1179,23 @@ def render_recent_5_transactions(df_source):
           )
           st.caption(f"🕒 {entry['date']} • {entry['wallet']}")
         with c_right:
+          sub_caption_html = (
+              f"<div style='text-align: right; font-size: 11px;"
+              f" color: #2a9d8f;'>เต็ม ฿{sub_val:,.2f} • ลด"
+              f" -฿{disc_val:,.2f}</div>"
+              if disc_val > 0
+              else (
+                  "<div style='text-align: right; font-size: 11px;"
+                  " opacity: 0.6;'>ยอดตัดบัญชีจริง</div>"
+              )
+          )
           st.markdown(
               f"<div style='text-align: right; font-weight: 700; font-size:"
               f" 17px; color: {color};'>{sign}฿{entry['net_total']:,.2f}</div>"
-              + (
-                  f"<div style='text-align: right; font-size: 11px;"
-                  f" color: #2a9d8f;'>เต็ม ฿{sub_val:,.2f} • ลด"
-                  f" -฿{disc_val:,.2f}</div>"
-                  if disc_val > 0
-                  else (
-                      f"<div style='text-align: right; font-size: 11px;"
-                      f" opacity: 0.6;'>ยอดตัดบัญชีจริง</div>"
-                  )
-              ),
+              f"{sub_caption_html}",
               unsafe_allow_html=True,
           )
 
-        # แสดงรายการย่อยในบิล (เช่น - ถุงยาง 70 บาท, - น้ำผลไม้ 88 บาท)
         sub_lines_html = ""
         for it in entry["items"]:
           item_label = it["note"] if it["note"] else it["sub_cat"]
@@ -1246,7 +1238,7 @@ def render_recent_5_transactions(df_source):
           )
 
 
-# 🧾 Component สร้างบิลหลายรายการ + ส่วนลด + Recheck ยอดแบบเรียลไทม์ (ใช้ร่วมกันทั้ง Mobile & Desktop)
+# 🧾 Component สร้างบิลหลายรายการ + ส่วนลด + Recheck ยอดแบบเรียลไทม์ (HTML บรรทัดเดียว ป้องกันกล่องโค้ด)
 def render_multi_item_builder(mode, type_entry, sort_choice):
   ids_key = f"{mode}_bill_item_ids"
   next_key = f"{mode}_bill_next_id"
@@ -1373,7 +1365,7 @@ def render_multi_item_builder(mode, type_entry, sort_choice):
         key=f"{mode}_bill_shop_{fver}",
     )
 
-  # 🧮 กล่อง Recheck ยอดรวมแบบเรียลไทม์ก่อนกดบันทึก
+  # 🧮 กล่อง Recheck ยอดรวมแบบเรียลไทม์ก่อนกดบันทึก (ต่อสตริงบรรทัดเดียว ไม่มีบรรทัดว่าง)
   valid_items = [it for it in collected_items if it["price"] > 0]
   raw_prices = [it["price"] for it in valid_items]
   disc_num = float(discount_val) if discount_val is not None else 0.0
@@ -1387,7 +1379,11 @@ def render_multi_item_builder(mode, type_entry, sort_choice):
   preview_rows = ""
   for it in valid_items:
     lbl = it["note"] if it["note"] else it["sub_cat"]
-    if disc_clean > 0 and net_total > 0 and abs(it["price"] - it["net_price"]) >= 0.01:
+    if (
+        disc_clean > 0
+        and net_total > 0
+        and abs(it["price"] - it["net_price"]) >= 0.01
+    ):
       p_str = (
           f"฿{it['net_price']:,.2f} <span style='opacity:0.55;'>(ป้าย"
           f" ฿{it['price']:,.2f})</span>"
@@ -1405,23 +1401,41 @@ def render_multi_item_builder(mode, type_entry, sort_choice):
   border_clr = "#d62828" if (subtotal > 0 and net_total <= 0) else "#2a9d8f"
   net_clr = "#d62828" if (subtotal > 0 and net_total <= 0) else "#2a9d8f"
 
-  st.markdown(
-      f"""
-      <div style='background-color: var(--secondary-background-color); border: 1.5px solid {border_clr}; border-radius: 16px; padding: 16px 18px; margin: 12px 0;'>
-          <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;'>
-              <span style='font-size:14px; font-weight:600; opacity:0.85;'>🧮 Recheck ยอดบิล ({len(valid_items)} รายการที่กรอกราคา)</span>
-              <span style='font-size:13px; opacity:0.7;'>ยอดเต็ม: ฿{subtotal:,.2f}</span>
-          </div>
-          {f"<div style='display:flex; justify-content:space-between; font-size:13px; color:#f9744b; margin-bottom:4px;'><span>🏷️ ส่วนลดท้ายบิล (เฉลี่ยลงแต่ละรายการตามสัดส่วน)</span><span>-฿{disc_clean:,.2f}</span></div>" if disc_clean > 0 else ""}
-          <div style='display:flex; justify-content:space-between; align-items:baseline; border-top: 1px solid rgba(128,128,128,0.2); padding-top:8px; margin-top:4px;'>
-              <span style='font-size:15px; font-weight:700;'>💳 ยอดจ่ายจริงสุทธิ (เทียบสลิปธนาคาร)</span>
-              <span style='font-size:26px; font-weight:700; color:{net_clr};'>฿{net_total:,.2f}</span>
-          </div>
-          {f"<div style='margin-top:8px; padding-top:6px; border-top:1px dashed rgba(128,128,128,0.2);'>{preview_rows}</div>" if preview_rows else ""}
-      </div>
-      """,
-      unsafe_allow_html=True,
+  disc_row_html = (
+      "<div style='display:flex; justify-content:space-between;"
+      " font-size:13px; color:#f9744b; margin-bottom:4px;'>"
+      "<span>🏷️ ส่วนลดท้ายบิล (เฉลี่ยลงแต่ละรายการตามสัดส่วน)</span>"
+      f"<span>-฿{disc_clean:,.2f}</span></div>"
+      if disc_clean > 0
+      else ""
   )
+  preview_block_html = (
+      "<div style='margin-top:8px; padding-top:6px; border-top:1px dashed"
+      f" rgba(128,128,128,0.2);'>{preview_rows}</div>"
+      if preview_rows
+      else ""
+  )
+  recheck_html = (
+      "<div style='background-color: var(--secondary-background-color);"
+      f" border: 1.5px solid {border_clr}; border-radius: 16px;"
+      " padding: 16px 18px; margin: 12px 0;'>"
+      "<div style='display:flex; justify-content:space-between;"
+      " align-items:center; margin-bottom: 6px;'>"
+      "<span style='font-size:14px; font-weight:600; opacity:0.85;'>"
+      f"🧮 Recheck ยอดบิล ({len(valid_items)} รายการที่กรอกราคา)</span>"
+      f"<span style='font-size:13px; opacity:0.7;'>ยอดเต็ม:"
+      f" ฿{subtotal:,.2f}</span></div>"
+      f"{disc_row_html}"
+      "<div style='display:flex; justify-content:space-between;"
+      " align-items:baseline; border-top: 1px solid rgba(128,128,128,0.2);"
+      " padding-top:8px; margin-top:4px;'>"
+      "<span style='font-size:15px; font-weight:700;'>"
+      "💳 ยอดจ่ายจริงสุทธิ (เทียบสลิปธนาคาร)</span>"
+      f"<span style='font-size:26px; font-weight:700; color:{net_clr};'>"
+      f"฿{net_total:,.2f}</span></div>"
+      f"{preview_block_html}</div>"
+  )
+  st.markdown(recheck_html, unsafe_allow_html=True)
 
   if subtotal > 0 and net_total <= 0:
     st.error("⚠️ ส่วนลดต้องน้อยกว่ายอดรวมราคาสินค้าครับ")
@@ -1755,13 +1769,19 @@ if app_mode == "📱 Mobile Mode":
             label_visibility="collapsed",
         )
 
+      loan_warn_mb = (
+          f"<p style='margin:0; font-size:13px; color:#f9744b;'>⚠️"
+          f" ยอดหนี้ค้างคืนคลัง: <b>฿{outstanding_loan:,.2f}</b></p>"
+          if outstanding_loan > 0
+          else ""
+      )
       st.markdown(
-          f"""
-                <div style='background-color: rgba(69, 123, 157, 0.1); border-left: 4px solid #457b9d; padding: 10px 15px; border-radius: 8px; margin-bottom: 10px;'>
-                    <p style='margin:0; font-size: 13px; opacity: 0.8;'>💰 คลังเงินออมปัจจุบัน: <b>฿{total_sav_now:,.2f}</b></p>
-                    {"<p style='margin:0; font-size:13px; color:#f9744b;'>⚠️ ยอดหนี้ค้างคืนคลัง: <b>฿" + f"{outstanding_loan:,.2f}</b></p>" if outstanding_loan > 0 else ""}
-                </div>
-            """,
+          "<div style='background-color: rgba(69, 123, 157, 0.1);"
+          " border-left: 4px solid #457b9d; padding: 10px 15px;"
+          " border-radius: 8px; margin-bottom: 10px;'>"
+          "<p style='margin:0; font-size: 13px; opacity: 0.8;'>"
+          f"💰 คลังเงินออมปัจจุบัน: <b>฿{total_sav_now:,.2f}</b></p>"
+          f"{loan_warn_mb}</div>",
           unsafe_allow_html=True,
       )
       main_cat = "บริหารเงินออม"
@@ -2344,13 +2364,20 @@ else:
               label_visibility="collapsed",
           )
 
+        loan_warn_dt = (
+            f"<p style='margin:0; color: #f9744b; font-size: 14px;"
+            f" font-weight:600;'>⚠️ ยอดหนี้ค้างคืนคลัง:"
+            f" ฿{outstanding_loan:,.2f}</p>"
+            if outstanding_loan > 0
+            else ""
+        )
         st.markdown(
-            f"""
-                    <div style='background-color: rgba(69, 123, 157, 0.1); border-left: 4px solid #457b9d; padding: 12px 20px; border-radius: 8px; margin: 10px 0;'>
-                        <p style='margin:0; font-size: 14px; opacity: 0.8;'>💰 คลังเงินออมปัจจุบัน: <b>฿{total_sav_now:,.2f}</b></p>
-                        {"<p style='margin:0; color: #f9744b; font-size: 14px; font-weight:600;'>⚠️ ยอดหนี้ค้างคืนคลัง: ฿" + f"{outstanding_loan:,.2f}</p>" if outstanding_loan > 0 else ""}
-                    </div>
-                """,
+            "<div style='background-color: rgba(69, 123, 157, 0.1);"
+            " border-left: 4px solid #457b9d; padding: 12px 20px;"
+            " border-radius: 8px; margin: 10px 0;'>"
+            "<p style='margin:0; font-size: 14px; opacity: 0.8;'>"
+            f"💰 คลังเงินออมปัจจุบัน: <b>฿{total_sav_now:,.2f}</b></p>"
+            f"{loan_warn_dt}</div>",
             unsafe_allow_html=True,
         )
         main_cat_dt = "บริหารเงินออม"
@@ -3375,28 +3402,33 @@ else:
                   " ควรประหยัดงบส่วนอื่นมาชดเชย",
               )
 
-            st.markdown(
-                f"""
-                        <div style='background-color: var(--secondary-background-color); border: 1px solid {color}50; border-left: 5px solid {color}; padding: 15px; border-radius: 10px; margin-bottom: 12px;'>
-                            <div style='display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;'>
-                                <span style='font-size: 16px; font-weight: 600;'>{emo} {cat}</span>
-                                <span style='font-size: 14px; font-weight: 600; color: {color};'>{pct:.1f}%</span>
-                            </div>
-                            <div style='width: 100%; background-color: rgba(128,128,128,0.2); border-radius: 10px; height: 8px; margin-bottom: 10px;'>
-                                <div style='width: {min(pct, 100)}%; background-color: {color}; border-radius: 10px; height: 100%;'></div>
-                            </div>
-                            <div style='display: flex; justify-content: space-between; font-size: 13px; opacity: 0.8;'>
-                                <span>💸 ใช้ไป: <b>฿{spent_amt:,.2f}</b></span>
-                                <span>🎯 งบตั้งไว้: <b>฿{budget_amt:,.2f}</b></span>
-                                <span>💳 คงเหลือ: <b style='color: {color};'>฿{rem_amt:,.2f}</b></span>
-                            </div>
-                            <div style='margin-top: 8px; font-size: 12px; color: {color}; font-weight: 500;'>
-                                💡 Smart Insight: {msg}
-                            </div>
-                        </div>
-                        """,
-                unsafe_allow_html=True,
+            budget_card_html = (
+                "<div style='background-color:"
+                f" var(--secondary-background-color); border: 1px solid"
+                f" {color}50; border-left: 5px solid {color}; padding: 15px;"
+                " border-radius: 10px; margin-bottom: 12px;'>"
+                "<div style='display: flex; justify-content: space-between;"
+                " align-items: center; margin-bottom: 8px;'>"
+                f"<span style='font-size: 16px; font-weight: 600;'>{emo}"
+                f" {cat}</span>"
+                f"<span style='font-size: 14px; font-weight: 600; color:"
+                f" {color};'>{pct:.1f}%</span></div>"
+                "<div style='width: 100%; background-color:"
+                " rgba(128,128,128,0.2); border-radius: 10px; height: 8px;"
+                " margin-bottom: 10px;'>"
+                f"<div style='width: {min(pct, 100)}%; background-color:"
+                f" {color}; border-radius: 10px; height: 100%;'></div></div>"
+                "<div style='display: flex; justify-content: space-between;"
+                " font-size: 13px; opacity: 0.8;'>"
+                f"<span>💸 ใช้ไป: <b>฿{spent_amt:,.2f}</b></span>"
+                f"<span>🎯 งบตั้งไว้: <b>฿{budget_amt:,.2f}</b></span>"
+                f"<span>💳 คงเหลือ: <b style='color:"
+                f" {color};'>฿{rem_amt:,.2f}</b></span></div>"
+                f"<div style='margin-top: 8px; font-size: 12px; color:"
+                f" {color}; font-weight: 500;'>💡 Smart Insight:"
+                f" {msg}</div></div>"
             )
+            st.markdown(budget_card_html, unsafe_allow_html=True)
         else:
           st.info("กรุณาเลือกหมวดหมู่ที่ต้องการติดตามครับ")
     st.markdown("---")
@@ -5102,12 +5134,12 @@ else:
       )
 
       st.markdown(
-          f"<div style='background-color: rgba(69, 123, 157, 0.1);"
-          f" border-left: 4px solid #457b9d; padding: 10px 16px;"
-          f" border-radius: 8px; margin-bottom: 14px;'>"
+          "<div style='background-color: rgba(69, 123, 157, 0.1);"
+          " border-left: 4px solid #457b9d; padding: 10px 16px;"
+          " border-radius: 8px; margin-bottom: 14px;'>"
           f"<b>📌 สัญญา:</b> {loan_title} &nbsp;|&nbsp; <b>🎯 แหล่งเงินที่ยืม:</b>"
           f" {loan_source_goal} &nbsp;|&nbsp; <b>ดอกเบี้ย:</b> {db_rate:.2f}%/ปี"
-          f"</div>",
+          "</div>",
           unsafe_allow_html=True,
       )
 
