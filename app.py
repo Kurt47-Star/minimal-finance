@@ -79,26 +79,64 @@ default_sort_idx = (
     SORT_MODES.index(saved_sort_mode) if saved_sort_mode in SORT_MODES else 1
 )
 
-# 🎉 ระบบแสดง Pop-up แจ้งเตือนเมื่อบันทึกรายการสำเร็จ
+# 🎉 ระบบแสดง Pop-up แจ้งเตือนเมื่อบันทึกรายการสำเร็จ (รองรับทั้งรายการเดี่ยวและบิลรวม)
 if hasattr(st, "dialog"):
 
   @st.dialog("✅ บันทึกรายการสำเร็จ!")
   def show_success_modal(info):
     note_val = info.get("note", "")
+    bill_items = info.get("bill_items", [])
+    bill_disc = float(info.get("bill_discount", 0.0))
+    bill_sub = float(info.get("bill_subtotal", info["amt"]))
+
+    disc_html = (
+        f"<p style='font-size: 13px; color: #2a9d8f; margin: 4px 0;'>"
+        f"🏷️ ยอดเต็ม ฿{bill_sub:,.2f} • ส่วนลด -฿{bill_disc:,.2f}</p>"
+        if bill_disc > 0
+        else ""
+    )
     note_html = (
         f"<p style='font-size: 13px; opacity: 0.6; margin-top: 6px;'>📝 Note:"
         f" {note_val}</p>"
         if note_val
         else ""
     )
+
+    items_html = ""
+    if bill_items:
+      lines = []
+      for bi in bill_items:
+        label_txt = bi["note"] if bi["note"] else bi["cat"]
+        if bill_disc > 0 and abs(bi["orig"] - bi["net"]) >= 0.01:
+          lines.append(
+              f"<div style='display:flex; justify-content:space-between;"
+              f" font-size:13px; padding:2px 0;'><span>• {label_txt}</span>"
+              f"<span>฿{bi['net']:,.2f} <span style='opacity:0.5;'>(ป้าย"
+              f" ฿{bi['orig']:,.2f})</span></span></div>"
+          )
+        else:
+          lines.append(
+              f"<div style='display:flex; justify-content:space-between;"
+              f" font-size:13px; padding:2px 0;'><span>• {label_txt}</span>"
+              f"<span>฿{bi['net']:,.2f}</span></div>"
+          )
+      items_html = (
+          "<div style='text-align:left; background: rgba(128,128,128,0.08);"
+          " border-radius: 10px; padding: 10px 14px; margin-top: 10px;'>"
+          + "".join(lines)
+          + "</div>"
+      )
+
     st.markdown(
         f"""
-        <div style='text-align: center; padding: 15px 0;'>
-            <div style='font-size: 54px; margin-bottom: 5px;'>🎉</div>
+        <div style='text-align: center; padding: 12px 0;'>
+            <div style='font-size: 50px; margin-bottom: 4px;'>🎉</div>
             <h2 style='color: #2a9d8f; margin: 0;'>฿{info['amt']:,.2f}</h2>
+            {disc_html}
             <p style='font-size: 16px; font-weight: 600; margin: 8px 0 4px 0;'>{info['type']} • {info['cat']}</p>
             <p style='font-size: 14px; opacity: 0.7; margin: 0;'>💳 กระเป๋า: {info['wallet']}</p>
             {note_html}
+            {items_html}
         </div>
         """,
         unsafe_allow_html=True,
@@ -147,7 +185,7 @@ LOAN_HEADERS = [
 ]
 
 
-# 🚀 ระบบ Smart Cache
+# 🚀 ระบบ Smart Cache (ไม่มีคำสั่ง resize ตัดแถว)
 @st.cache_resource(ttl=3600)
 def get_google_sheets():
   try:
@@ -156,6 +194,17 @@ def get_google_sheets():
     return None, None, None, None, None, None, None, None, None
 
   sheet_main = sh.sheet1
+
+  # ตรวจสอบและเพิ่มหัวคอลัมน์ที่ 7 'รหัสบิล' อัตโนมัติ (ไม่แตะต้องจำนวนแถวเดิม)
+  try:
+    headers_main = sheet_main.row_values(1)
+    if headers_main and str(headers_main[0]).strip() == "วันที่":
+      if sheet_main.col_count < 7:
+        sheet_main.add_cols(7 - sheet_main.col_count)
+      if len(headers_main) < 7 or str(headers_main[6]).strip() != "รหัสบิล":
+        sheet_main.update_cell(1, 7, "รหัสบิล")
+  except Exception:
+    pass
 
   try:
     sheet_qa = sh.worksheet("QuickAdds")
@@ -173,9 +222,7 @@ def get_google_sheets():
   try:
     sheet_loan = sh.worksheet("Loans")
     if sheet_loan.col_count < len(LOAN_HEADERS):
-      sheet_loan.resize(
-          rows=max(sheet_loan.row_count, 30), cols=len(LOAN_HEADERS)
-      )
+      sheet_loan.add_cols(len(LOAN_HEADERS) - sheet_loan.col_count)
     existing_loan_headers = sheet_loan.row_values(1)
     if len(existing_loan_headers) < len(LOAN_HEADERS):
       for col_i in range(len(existing_loan_headers) + 1, len(LOAN_HEADERS) + 1):
@@ -375,6 +422,148 @@ def parse_clean_datetime(date_series):
   return dt
 
 
+# 🧾 ระบบคำนวณส่วนลดเฉลี่ยตามสัดส่วน & อ่าน Metadata รหัสบิล
+def prorate_discount(item_prices, discount_amt):
+  """เฉลี่ยส่วนลดท้ายบิลตามสัดส่วนราคาลงแต่ละรายการ เพื่อให้ผลรวมตรงกับยอดตัดบัญชีจริงทุกสตางค์"""
+  prices = [float(p) for p in item_prices]
+  subtotal = round(sum(prices), 2)
+  discount = round(max(0.0, float(discount_amt)), 2)
+  net_total = round(subtotal - discount, 2)
+
+  if subtotal <= 0 or discount <= 0:
+    return [round(p, 2) for p in prices], subtotal, 0.0, subtotal
+
+  net_items = []
+  running_sum = 0.0
+  for i, p in enumerate(prices):
+    if i == len(prices) - 1:
+      net_p = round(net_total - running_sum, 2)
+    else:
+      share = discount * (p / subtotal)
+      net_p = round(p - share, 2)
+      running_sum = round(running_sum + net_p, 2)
+    net_items.append(net_p)
+  return net_items, subtotal, discount, net_total
+
+
+def build_bill_meta(bill_id, orig_price, subtotal, discount, net_total, shop=""):
+  clean_shop = str(shop).replace("|", " ").replace("=", " ").strip()
+  meta = (
+      f"{bill_id}|orig={orig_price:.2f}|sub={subtotal:.2f}"
+      f"|disc={discount:.2f}|net={net_total:.2f}"
+  )
+  if clean_shop:
+    meta += f"|shop={clean_shop}"
+  return meta
+
+
+def parse_bill_meta(meta_str):
+  s = str(meta_str).strip()
+  res = {
+      "bill_id": "",
+      "orig": None,
+      "sub": None,
+      "disc": 0.0,
+      "net": None,
+      "shop": "",
+  }
+  if not s or s.lower() == "nan":
+    return res
+  parts = s.split("|")
+  res["bill_id"] = parts[0].strip()
+  for p in parts[1:]:
+    if "=" in p:
+      k, v = p.split("=", 1)
+      k = k.strip()
+      v = v.strip()
+      if k == "shop":
+        res["shop"] = v
+      else:
+        try:
+          res[k] = float(v)
+        except ValueError:
+          pass
+  return res
+
+
+def build_grouped_history(df_source, max_entries=None):
+  """รวมรายการที่มี บิล_ID เดียวกันเป็นการ์ดบิลก้อนใหญ่ พร้อมรายการย่อยด้านใน"""
+  if df_source.empty:
+    return []
+  df_s = df_source.sort_values(by="วันเวลา", ascending=False).copy()
+  entries = []
+  seen_bills = set()
+
+  for _, r in df_s.iterrows():
+    b_id = str(r.get("บิล_ID", "")).strip()
+    if b_id:
+      if b_id in seen_bills:
+        continue
+      seen_bills.add(b_id)
+      bill_rows = df_s[df_s["บิล_ID"] == b_id]
+      net_sum = round(float(bill_rows["จำนวนเงิน"].sum()), 2)
+      disc_val = (
+          float(bill_rows["ส่วนลดบิล"].iloc[0])
+          if "ส่วนลดบิล" in bill_rows.columns
+          and pd.notnull(bill_rows["ส่วนลดบิล"].iloc[0])
+          else 0.0
+      )
+      sub_raw = (
+          bill_rows["ยอดเต็มบิล"].iloc[0]
+          if "ยอดเต็มบิล" in bill_rows.columns
+          else None
+      )
+      sub_val = (
+          float(sub_raw) if pd.notnull(sub_raw) else round(net_sum + disc_val, 2)
+      )
+      shop_val = (
+          str(bill_rows["ร้านค้าบิล"].iloc[0]).strip()
+          if "ร้านค้าบิล" in bill_rows.columns
+          else ""
+      )
+
+      items = []
+      for _, br in bill_rows.iterrows():
+        orig_p = br.get("ราคาป้าย", None)
+        items.append({
+            "cat": str(br["หมวดหมู่"]).strip(),
+            "main_cat": str(br["หมวดหมู่หลัก"]).strip(),
+            "sub_cat": str(br["หมวดหมู่ย่อย"]).strip(),
+            "note": str(br["รายละเอียด"]).strip(),
+            "net": float(br["จำนวนเงิน"]),
+            "orig": (
+                float(orig_p) if pd.notnull(orig_p) else float(br["จำนวนเงิน"])
+            ),
+        })
+
+      entries.append({
+          "is_bill": True,
+          "bill_id": b_id,
+          "date": str(r["วันที่"])[:16],
+          "type": str(r["ประเภท"]).strip(),
+          "wallet": str(r["กระเป๋า"]).strip(),
+          "net_total": net_sum,
+          "subtotal": sub_val,
+          "discount": disc_val,
+          "shop": shop_val,
+          "items": items,
+      })
+    else:
+      entries.append({
+          "is_bill": False,
+          "date": str(r["วันที่"])[:16],
+          "type": str(r["ประเภท"]).strip(),
+          "cat": str(r["หมวดหมู่"]).strip(),
+          "note": str(r["รายละเอียด"]).strip(),
+          "wallet": str(r["กระเป๋า"]).strip(),
+          "net_total": float(r["จำนวนเงิน"]),
+      })
+
+    if max_entries and len(entries) >= max_entries:
+      break
+  return entries
+
+
 def find_matching_advance_row(all_rows, created_str, debtor_name, amount_val):
   """ค้นหาหมายเลขแถว (1-based) ของรายการ '🤝 เงินทดจ่าย' ในชีตหลักเพื่อแปลงเป็นรายจ่ายโดยไม่หักเงินซ้ำ"""
   target_amt = float(amount_val)
@@ -503,17 +692,23 @@ def load_data():
             "จำนวนเงิน",
             "รายละเอียด",
             "กระเป๋า",
+            "รหัสบิล",
             "หมวดหมู่หลัก",
             "หมวดหมู่ย่อย",
             "วันเวลา",
             "วันที่_date",
+            "บิล_ID",
+            "ราคาป้าย",
+            "ยอดเต็มบิล",
+            "ส่วนลดบิล",
+            "ร้านค้าบิล",
         ]
     )
 
   df = pd.DataFrame(records)
-  while len(df.columns) < 6:
+  while len(df.columns) < 7:
     df[len(df.columns)] = ""
-  df = df.iloc[:, :6]
+  df = df.iloc[:, :7]
   df.columns = [
       "วันที่",
       "ประเภท",
@@ -521,6 +716,7 @@ def load_data():
       "จำนวนเงิน",
       "รายละเอียด",
       "กระเป๋า",
+      "รหัสบิล",
   ]
 
   df = df[df["วันที่"].astype(str).str.strip() != "วันที่"]
@@ -552,6 +748,7 @@ def load_data():
       .str.strip()
       .replace("", "🏦 กรุงไทย")
   )
+  df["รหัสบิล"] = df["รหัสบิล"].fillna("").astype(str).str.strip()
   df["หมวดหมู่หลัก"] = df["หมวดหมู่"].apply(
       lambda x: str(x).split(":")[0].strip() if pd.notnull(x) else "ทั่วไป"
   )
@@ -562,6 +759,14 @@ def load_data():
           else "ทั่วไป"
       )
   )
+
+  # แตกข้อมูล Metadata ของบิลรวมไว้ใช้งานในหน้าประวัติและ Explorer
+  parsed_meta = df["รหัสบิล"].apply(parse_bill_meta)
+  df["บิล_ID"] = parsed_meta.apply(lambda d: d["bill_id"])
+  df["ราคาป้าย"] = parsed_meta.apply(lambda d: d["orig"])
+  df["ยอดเต็มบิล"] = parsed_meta.apply(lambda d: d["sub"])
+  df["ส่วนลดบิล"] = parsed_meta.apply(lambda d: d["disc"])
+  df["ร้านค้าบิล"] = parsed_meta.apply(lambda d: d["shop"])
   return df
 
 
@@ -936,25 +1141,19 @@ def render_wallet_cards_html(balances_dict, net_total):
   )
 
 
-# ฟังก์ชันแสดง 5 รายการล่าสุด
+# 🧾 ฟังก์ชันแสดง 5 บิล/รายการล่าสุด (แยกก้อนใหญ่ + รายการย่อยให้เทียบยอดธนาคารได้ทันที)
 def render_recent_5_transactions(df_source):
   st.markdown(
-      "<p class='quick-add-text'>🕒 5 รายการล่าสุด (Recent Transactions)</p>",
+      "<p class='quick-add-text'>🕒 5 บิล/รายการล่าสุด (Recent History)</p>",
       unsafe_allow_html=True,
   )
   if df_source.empty:
     st.info("ยังไม่มีรายการบันทึกในระบบครับ")
     return
 
-  recent_df = df_source.sort_values(by="วันเวลา", ascending=False).head(5)
-  for _, r in recent_df.iterrows():
-    t_str = str(r["ประเภท"]).strip()
-    amt_val = float(r["จำนวนเงิน"])
-    cat_str = str(r["หมวดหมู่"]).strip()
-    note_str = str(r["รายละเอียด"]).strip()
-    w_str = str(r["กระเป๋า"]).strip()
-    dt_str = str(r["วันที่"])[:16]
-
+  grouped_entries = build_grouped_history(df_source, max_entries=5)
+  for entry in grouped_entries:
+    t_str = entry["type"]
     if any(
         k in t_str
         for k in [
@@ -975,21 +1174,259 @@ def render_recent_5_transactions(df_source):
     else:
       color, sign, icon = "#f9744b", "-", "💸"
 
-    note_line = f" • 📝 {note_str}" if note_str and note_str != "nan" else ""
+    if entry["is_bill"]:
+      shop_badge = f" • {entry['shop']}" if entry["shop"] else ""
+      disc_val = entry["discount"]
+      sub_val = entry["subtotal"]
 
-    with st.container(border=True):
-      c_left, c_right = st.columns([2.8, 1.2])
-      with c_left:
-        st.markdown(f"**{icon} {cat_str}**")
-        st.caption(f"🕒 {dt_str} • {w_str}{note_line}")
-      with c_right:
+      with st.container(border=True):
+        c_left, c_right = st.columns([2.6, 1.4])
+        with c_left:
+          st.markdown(
+              f"**🧾 บิลรวม ({len(entry['items'])} รายการ){shop_badge}**"
+          )
+          st.caption(f"🕒 {entry['date']} • {entry['wallet']}")
+        with c_right:
+          st.markdown(
+              f"<div style='text-align: right; font-weight: 700; font-size:"
+              f" 17px; color: {color};'>{sign}฿{entry['net_total']:,.2f}</div>"
+              + (
+                  f"<div style='text-align: right; font-size: 11px;"
+                  f" color: #2a9d8f;'>เต็ม ฿{sub_val:,.2f} • ลด"
+                  f" -฿{disc_val:,.2f}</div>"
+                  if disc_val > 0
+                  else (
+                      f"<div style='text-align: right; font-size: 11px;"
+                      f" opacity: 0.6;'>ยอดตัดบัญชีจริง</div>"
+                  )
+              ),
+              unsafe_allow_html=True,
+          )
+
+        # แสดงรายการย่อยในบิล (เช่น - ถุงยาง 70 บาท, - น้ำผลไม้ 88 บาท)
+        sub_lines_html = ""
+        for it in entry["items"]:
+          item_label = it["note"] if it["note"] else it["sub_cat"]
+          cat_hint = f" ({it['cat']})" if it["note"] else f" ({it['main_cat']})"
+          if disc_val > 0 and abs(it["orig"] - it["net"]) >= 0.01:
+            price_txt = (
+                f"฿{it['net']:,.2f} <span style='opacity:0.55;'>(ป้าย"
+                f" ฿{it['orig']:,.2f})</span>"
+            )
+          else:
+            price_txt = f"฿{it['net']:,.2f}"
+          sub_lines_html += (
+              "<div style='display:flex; justify-content:space-between;"
+              " font-size:12.5px; padding: 3px 0; border-top: 1px dashed"
+              " rgba(128,128,128,0.18);'>"
+              f"<span style='opacity:0.88;'>- {item_label}<span"
+              f" style='opacity:0.5; font-size:11px;'>{cat_hint}</span></span>"
+              f"<span style='font-weight:600; white-space:nowrap;'>{price_txt}</span>"
+              "</div>"
+          )
         st.markdown(
-            f"<div style='text-align: right; font-weight: 700; font-size: 16px;"
-            f" color: {color};'>{sign}฿{amt_val:,.2f}</div><div"
-            f" style='text-align: right; font-size: 11px; opacity:"
-            f" 0.6;'>{t_str}</div>",
+            f"<div style='margin-top: 6px;'>{sub_lines_html}</div>",
             unsafe_allow_html=True,
         )
+    else:
+      note_str = entry["note"]
+      note_line = f" • 📝 {note_str}" if note_str and note_str != "nan" else ""
+      with st.container(border=True):
+        c_left, c_right = st.columns([2.8, 1.2])
+        with c_left:
+          st.markdown(f"**{icon} {entry['cat']}**")
+          st.caption(f"🕒 {entry['date']} • {entry['wallet']}{note_line}")
+        with c_right:
+          st.markdown(
+              f"<div style='text-align: right; font-weight: 700; font-size:"
+              f" 16px; color: {color};'>{sign}฿{entry['net_total']:,.2f}</div>"
+              f"<div style='text-align: right; font-size: 11px; opacity:"
+              f" 0.6;'>{t_str}</div>",
+              unsafe_allow_html=True,
+          )
+
+
+# 🧾 Component สร้างบิลหลายรายการ + ส่วนลด + Recheck ยอดแบบเรียลไทม์ (ใช้ร่วมกันทั้ง Mobile & Desktop)
+def render_multi_item_builder(mode, type_entry, sort_choice):
+  ids_key = f"{mode}_bill_item_ids"
+  next_key = f"{mode}_bill_next_id"
+  fver = st.session_state.form_ver
+
+  if ids_key not in st.session_state:
+    st.session_state[ids_key] = [0, 1]
+  if next_key not in st.session_state:
+    st.session_state[next_key] = 2
+
+  raw_main_opts = (
+      list(SUB_CATEGORIES[type_entry].keys())
+      if SUB_CATEGORIES.get(type_entry)
+      else ["ทั่วไป"]
+  )
+  main_options = get_sorted_categories(
+      df, raw_main_opts, sort_choice, is_sub=False
+  )
+
+  st.markdown(
+      "<p style='font-size: 15px; font-weight: 600; margin-bottom: 6px;'>"
+      "🛒 รายการสินค้าในบิลนี้</p>",
+      unsafe_allow_html=True,
+  )
+
+  collected_items = []
+  item_ids = st.session_state[ids_key]
+
+  for idx, item_id in enumerate(list(item_ids)):
+    with st.container(border=True):
+      h_col1, h_col2 = st.columns([4, 1])
+      with h_col1:
+        st.markdown(f"**รายการที่ {idx + 1}**")
+      with h_col2:
+        if len(item_ids) > 1:
+          if st.button(
+              "🗑️ ลบ",
+              key=f"{mode}_del_bi_{item_id}_{fver}",
+              use_container_width=True,
+          ):
+            st.session_state[ids_key].remove(item_id)
+            st.rerun()
+
+      c1, c2 = st.columns(2)
+      with c1:
+        m_cat = st.selectbox(
+            "Category",
+            main_options,
+            key=f"{mode}_bi_main_{item_id}_{fver}",
+        )
+      with c2:
+        raw_sub_opts = (
+            SUB_CATEGORIES[type_entry].get(m_cat, ["ทั่วไป"])
+            if m_cat in SUB_CATEGORIES.get(type_entry, {})
+            else ["ทั่วไป"]
+        )
+        sub_options = get_sorted_categories(
+            df, raw_sub_opts, sort_choice, is_sub=True, parent_cat=m_cat
+        )
+        s_cat = st.selectbox(
+            "Sub-category",
+            sub_options,
+            key=f"{mode}_bi_sub_{item_id}_{fver}",
+        )
+
+      sugg_list = get_smart_note_suggestions(df, m_cat, s_cat, limit=3)
+      note_placeholder = (
+          f"เช่น {', '.join(sugg_list)}"
+          if sugg_list
+          else "เช่น ถุงยาง, น้ำผลไม้..."
+      )
+
+      c3, c4 = st.columns([1.2, 1.8])
+      with c3:
+        price_val = st.number_input(
+            "ราคา (THB)",
+            min_value=0.0,
+            step=10.0,
+            format="%.2f",
+            value=None,
+            placeholder="0.00",
+            key=f"{mode}_bi_amt_{item_id}_{fver}",
+        )
+      with c4:
+        note_val = st.text_input(
+            "รายละเอียด (Note)",
+            placeholder=note_placeholder,
+            key=f"{mode}_bi_note_{item_id}_{fver}",
+        )
+
+      collected_items.append({
+          "idx": idx + 1,
+          "main_cat": m_cat,
+          "sub_cat": s_cat,
+          "full_cat": f"{m_cat}: {s_cat}" if s_cat != "ทั่วไป" else m_cat,
+          "price": float(price_val) if price_val is not None else 0.0,
+          "note": str(note_val).strip(),
+      })
+
+  if st.button(
+      "➕ เพิ่มรายการสินค้าในบิลนี้",
+      key=f"{mode}_add_bi_btn_{fver}",
+      use_container_width=True,
+  ):
+    st.session_state[ids_key].append(st.session_state[next_key])
+    st.session_state[next_key] += 1
+    st.rerun()
+
+  st.markdown("<div style='margin-top: 8px;'></div>", unsafe_allow_html=True)
+  dc1, dc2 = st.columns([1.2, 1.5])
+  with dc1:
+    discount_val = st.number_input(
+        "🏷️ ส่วนลดท้ายบิล (THB)",
+        min_value=0.0,
+        step=5.0,
+        format="%.2f",
+        value=0.0,
+        key=f"{mode}_bill_disc_{fver}",
+    )
+  with dc2:
+    shop_name = st.text_input(
+        "🏪 ชื่อร้าน / หมายเหตุบิล (ไม่บังคับ)",
+        placeholder="เช่น 7-Eleven, Lotus's, CJ...",
+        key=f"{mode}_bill_shop_{fver}",
+    )
+
+  # 🧮 กล่อง Recheck ยอดรวมแบบเรียลไทม์ก่อนกดบันทึก
+  valid_items = [it for it in collected_items if it["price"] > 0]
+  raw_prices = [it["price"] for it in valid_items]
+  disc_num = float(discount_val) if discount_val is not None else 0.0
+  net_prices, subtotal, disc_clean, net_total = prorate_discount(
+      raw_prices, disc_num
+  )
+
+  for it, np_val in zip(valid_items, net_prices):
+    it["net_price"] = np_val
+
+  preview_rows = ""
+  for it in valid_items:
+    lbl = it["note"] if it["note"] else it["sub_cat"]
+    if disc_clean > 0 and net_total > 0 and abs(it["price"] - it["net_price"]) >= 0.01:
+      p_str = (
+          f"฿{it['net_price']:,.2f} <span style='opacity:0.55;'>(ป้าย"
+          f" ฿{it['price']:,.2f})</span>"
+      )
+    else:
+      p_str = f"฿{it['price']:,.2f}"
+    preview_rows += (
+        "<div style='display:flex; justify-content:space-between;"
+        " font-size:13px; padding:2px 0;'>"
+        f"<span>- {lbl} <span style='opacity:0.55; font-size:11px;'>"
+        f"({it['full_cat']})</span></span>"
+        f"<span style='font-weight:600;'>{p_str}</span></div>"
+    )
+
+  border_clr = "#d62828" if (subtotal > 0 and net_total <= 0) else "#2a9d8f"
+  net_clr = "#d62828" if (subtotal > 0 and net_total <= 0) else "#2a9d8f"
+
+  st.markdown(
+      f"""
+      <div style='background-color: var(--secondary-background-color); border: 1.5px solid {border_clr}; border-radius: 16px; padding: 16px 18px; margin: 12px 0;'>
+          <div style='display:flex; justify-content:space-between; align-items:center; margin-bottom: 6px;'>
+              <span style='font-size:14px; font-weight:600; opacity:0.85;'>🧮 Recheck ยอดบิล ({len(valid_items)} รายการที่กรอกราคา)</span>
+              <span style='font-size:13px; opacity:0.7;'>ยอดเต็ม: ฿{subtotal:,.2f}</span>
+          </div>
+          {f"<div style='display:flex; justify-content:space-between; font-size:13px; color:#f9744b; margin-bottom:4px;'><span>🏷️ ส่วนลดท้ายบิล (เฉลี่ยลงแต่ละรายการตามสัดส่วน)</span><span>-฿{disc_clean:,.2f}</span></div>" if disc_clean > 0 else ""}
+          <div style='display:flex; justify-content:space-between; align-items:baseline; border-top: 1px solid rgba(128,128,128,0.2); padding-top:8px; margin-top:4px;'>
+              <span style='font-size:15px; font-weight:700;'>💳 ยอดจ่ายจริงสุทธิ (เทียบสลิปธนาคาร)</span>
+              <span style='font-size:26px; font-weight:700; color:{net_clr};'>฿{net_total:,.2f}</span>
+          </div>
+          {f"<div style='margin-top:8px; padding-top:6px; border-top:1px dashed rgba(128,128,128,0.2);'>{preview_rows}</div>" if preview_rows else ""}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+  if subtotal > 0 and net_total <= 0:
+    st.error("⚠️ ส่วนลดต้องน้อยกว่ายอดรวมราคาสินค้าครับ")
+
+  return valid_items, subtotal, disc_clean, net_total, str(shop_name).strip()
 
 
 def get_goal_limit(goal_label, df_g, is_withdraw):
@@ -1225,6 +1662,7 @@ if app_mode == "📱 Mobile Mode":
             float(row["จำนวนเงิน"]),
             "บันทึกด่วน",
             default_wallet,
+            "",
         ])
         fetch_main_data.clear()
         st.session_state["tx_success_popup"] = {
@@ -1248,6 +1686,9 @@ if app_mode == "📱 Mobile Mode":
 
   main_cat = "ทั่วไป"
   sub_cat = "ทั่วไป"
+  is_multi_mode_mb = False
+  multi_items_mb = []
+  multi_sub_mb, multi_disc_mb, multi_net_mb, multi_shop_mb = 0.0, 0.0, 0.0, ""
 
   if "โอนย้ายกระเป๋า" in type_entry:
     c_tr1, c_tr2 = st.columns(2)
@@ -1327,6 +1768,13 @@ if app_mode == "📱 Mobile Mode":
       action_name = sav_action.split(" ")[1]
       sub_cat = action_name
     else:
+      entry_style_mb = st.radio(
+          "รูปแบบการบันทึก:",
+          ["📝 รายการเดียว (Single)", "🧾 หลายรายการใน 1 บิล (Multi-Item)"],
+          horizontal=True,
+          key="mb_entry_style",
+      )
+      is_multi_mode_mb = "Multi-Item" in entry_style_mb
 
       def on_sort_change_mb():
         st.query_params["cat_sort"] = st.session_state.mb_cat_sort
@@ -1340,25 +1788,26 @@ if app_mode == "📱 Mobile Mode":
           on_change=on_sort_change_mb,
       )
 
-      raw_main = (
-          list(SUB_CATEGORIES[type_entry].keys())
-          if SUB_CATEGORIES.get(type_entry)
-          else ["ทั่วไป"]
-      )
-      main_options = get_sorted_categories(
-          df, raw_main, sort_choice_mb, is_sub=False
-      )
-      main_cat = st.selectbox("Category", main_options, key="mb_main")
+      if not is_multi_mode_mb:
+        raw_main = (
+            list(SUB_CATEGORIES[type_entry].keys())
+            if SUB_CATEGORIES.get(type_entry)
+            else ["ทั่วไป"]
+        )
+        main_options = get_sorted_categories(
+            df, raw_main, sort_choice_mb, is_sub=False
+        )
+        main_cat = st.selectbox("Category", main_options, key="mb_main")
 
-      raw_sub = (
-          SUB_CATEGORIES[type_entry].get(main_cat, ["ทั่วไป"])
-          if main_cat in SUB_CATEGORIES.get(type_entry, {})
-          else ["ทั่วไป"]
-      )
-      sub_options = get_sorted_categories(
-          df, raw_sub, sort_choice_mb, is_sub=True, parent_cat=main_cat
-      )
-      sub_cat = st.selectbox("Sub-category", sub_options, key="mb_sub")
+        raw_sub = (
+            SUB_CATEGORIES[type_entry].get(main_cat, ["ทั่วไป"])
+            if main_cat in SUB_CATEGORIES.get(type_entry, {})
+            else ["ทั่วไป"]
+        )
+        sub_options = get_sorted_categories(
+            df, raw_sub, sort_choice_mb, is_sub=True, parent_cat=main_cat
+        )
+        sub_cat = st.selectbox("Sub-category", sub_options, key="mb_sub")
 
   c_md1, c_mt1 = st.columns(2)
   with c_md1:
@@ -1399,197 +1848,327 @@ if app_mode == "📱 Mobile Mode":
           key="mb_time_type",
       )
 
-  amount = st.number_input(
-      "Amount (THB)",
-      min_value=0.0,
-      step=50.0,
-      format="%.2f",
-      value=None,
-      placeholder="0.00",
-      key=f"mb_amount_{st.session_state.form_ver}",
-  )
+  if is_multi_mode_mb:
+    (
+        multi_items_mb,
+        multi_sub_mb,
+        multi_disc_mb,
+        multi_net_mb,
+        multi_shop_mb,
+    ) = render_multi_item_builder("mb", type_entry, sort_choice_mb)
 
-  alloc_pcts_mb = {}
-  if "เงินออม" in type_entry and mb_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)":
-    if len(selected_goals_split_mb) > 0:
-      st.markdown(
-          "<p style='font-size:14px; font-weight:600; color:#2a9d8f;"
-          " margin-bottom:5px;'>📊 ระบุสัดส่วน % (พิมพ์ตัวเลข หรือ"
-          " เลื่อนปรับอัตโนมัติ)</p>",
-          unsafe_allow_html=True,
-      )
+    if st.button(
+        f"💾 บันทึกบิลรวม ({len(multi_items_mb)} รายการ • ฿{multi_net_mb:,.2f})",
+        use_container_width=True,
+        key="mb_save_multi_btn",
+    ):
+      if not multi_items_mb:
+        st.error("กรุณากรอกราคาสินค้าอย่างน้อย 1 รายการครับ")
+      elif multi_net_mb <= 0:
+        st.error("ยอดจ่ายจริงสุทธิต้องมากกว่า 0 บาท (ตรวจสอบส่วนลดอีกครั้งครับ)")
+      else:
+        final_type = type_entry.split(" ")[1]
+        final_time = (
+            datetime.datetime.now(TZ_TH).time()
+            if time_shortcut == "⏱️ เวลาปัจจุบัน"
+            else parse_custom_time(
+                chosen_time_str, datetime.datetime.now(TZ_TH).time()
+            )
+        )
+        combined_datetime = datetime.datetime.combine(chosen_date, final_time)
+        dt_str = combined_datetime.strftime("%Y-%m-%d %H:%M:%S")
+        bill_id = (
+            f"B{datetime.datetime.now(TZ_TH).strftime('%y%m%d-%H%M%S-%f')[:17]}"
+        )
 
-      current_amt = amount if amount else 0.0
+        rows_to_add = []
+        popup_items = []
+        for it in multi_items_mb:
+          meta_str = build_bill_meta(
+              bill_id,
+              it["price"],
+              multi_sub_mb,
+              multi_disc_mb,
+              multi_net_mb,
+              multi_shop_mb,
+          )
+          rows_to_add.append([
+              dt_str,
+              final_type,
+              it["full_cat"],
+              float(it["net_price"]),
+              it["note"],
+              wallet_entry,
+              meta_str,
+          ])
+          popup_items.append({
+              "cat": it["full_cat"],
+              "note": it["note"],
+              "orig": it["price"],
+              "net": it["net_price"],
+          })
 
-      caps_mb = {}
-      for g in selected_goals_split_mb:
-        limit_amt = get_goal_limit(g, df_goals, is_withdraw_mode)
-        if current_amt > 0:
-          caps_mb[g] = min(100.0, (limit_amt / current_amt) * 100.0)
-        else:
-          caps_mb[g] = 100.0
+        sheet.append_rows(rows_to_add)
+        st.session_state["mb_bill_item_ids"] = [0, 1]
+        st.session_state["mb_bill_next_id"] = 2
+        st.session_state.form_ver += 1
+        st.session_state["tx_success_popup"] = {
+            "type": final_type,
+            "cat": (
+                f"บิลรวม {len(multi_items_mb)} รายการ"
+                + (f" ({multi_shop_mb})" if multi_shop_mb else "")
+            ),
+            "amt": float(multi_net_mb),
+            "wallet": wallet_entry,
+            "note": "",
+            "bill_items": popup_items,
+            "bill_subtotal": multi_sub_mb,
+            "bill_discount": multi_disc_mb,
+        }
+        fetch_main_data.clear()
+        st.rerun()
+  else:
+    amount = st.number_input(
+        "Amount (THB)",
+        min_value=0.0,
+        step=50.0,
+        format="%.2f",
+        value=None,
+        placeholder="0.00",
+        key=f"mb_amount_{st.session_state.form_ver}",
+    )
 
-      state_key, on_change_widget = setup_balance_logic(
-          "mb", selected_goals_split_mb, caps_mb
-      )
-
-      for idx, g in enumerate(selected_goals_split_mb):
-        raw_g_key = g.split(" (")[0]
-        _max = caps_mb[g]
-
-        st.session_state[f"mb_num_{g}"] = st.session_state[state_key][g]
-        st.session_state[f"mb_sld_{g}"] = st.session_state[state_key][g]
-
-        split_thb = current_amt * (st.session_state[state_key][g] / 100.0)
-        cap_text = f" / สูงสุด {_max:.1f}%" if _max < 100.0 else ""
-
+    alloc_pcts_mb = {}
+    if "เงินออม" in type_entry and mb_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)":
+      if len(selected_goals_split_mb) > 0:
         st.markdown(
-            f"<span style='font-size:14px; font-weight:500;'>{raw_g_key}</span>"
-            f" <span style='font-size:13px; color:#2a9d8f;'> (฿{split_thb:,.0f}{cap_text})</span>",
+            "<p style='font-size:14px; font-weight:600; color:#2a9d8f;"
+            " margin-bottom:5px;'>📊 ระบุสัดส่วน % (พิมพ์ตัวเลข หรือ"
+            " เลื่อนปรับอัตโนมัติ)</p>",
             unsafe_allow_html=True,
         )
 
-        if _max <= 0.0:
-          st.info(f"🎉 เป้าหมาย {raw_g_key} เต็มแล้ว!")
-          st.session_state[state_key][g] = 0.0
-        else:
-          col_num, col_sld, col_lock = st.columns([1.5, 3, 0.8])
-          with col_num:
-            st.number_input(
-                "hidden_num",
-                min_value=0.0,
-                max_value=float(_max),
-                step=1.0,
-                format="%.1f",
-                key=f"mb_num_{g}",
-                on_change=on_change_widget,
-                args=(g, "num"),
-                label_visibility="collapsed",
-            )
-          with col_sld:
-            st.slider(
-                "hidden_sld",
-                min_value=0.0,
-                max_value=float(_max),
-                step=0.1,
-                format="%.1f%%",
-                key=f"mb_sld_{g}",
-                on_change=on_change_widget,
-                args=(g, "sld"),
-                label_visibility="collapsed",
-            )
-          with col_lock:
-            st.checkbox("🔒", key=f"lock_mb_{g}", help="ล็อกสัดส่วน")
+        current_amt = amount if amount else 0.0
 
-      alloc_pcts_mb = st.session_state[state_key]
-
-      total_cap_sum = sum(caps_mb.values())
-      if total_cap_sum < 99.9 and current_amt > 0:
-        st.warning(
-            f"⚠️ เงินที่คุณระบุมากเกินกว่าเป้าหมายที่เลือกไว้จะรับได้!"
-            f" (ใส่ได้สูงสุด {total_cap_sum:.1f}%) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
-            " ในตัวเลือกด้านบนเพื่อรับยอดเงินที่ล้น"
-        )
-    else:
-      st.warning("⚠️ กรุณาเลือกเป้าหมายที่ต้องการแบ่งเงินด้านบนก่อนครับ")
-
-  # 💡 ระบบวิเคราะห์โน้ตแนะนำตามหมวดหมู่ (Smart Predictive Notes)
-  smart_note_suggestions_mb = get_smart_note_suggestions(df, main_cat, sub_cat)
-  note_input_key_mb = f"mb_note_{st.session_state.form_ver}"
-  if note_input_key_mb not in st.session_state:
-    st.session_state[note_input_key_mb] = ""
-
-  if smart_note_suggestions_mb:
-    st.caption(
-        "💡 แนะนำจากที่เคยพิมพ์ในหมวดนี้ (พิมพ์ค้นหาหรือคลิกเลือกได้เลย):"
-    )
-
-    def on_select_suggested_note_mb():
-      chosen = st.session_state[f"mb_note_picker_{st.session_state.form_ver}"]
-      if chosen and chosen != "(พิมพ์ระบุเองด้านล่าง)":
-        st.session_state[note_input_key_mb] = chosen
-
-    note_options_mb = ["(พิมพ์ระบุเองด้านล่าง)"] + smart_note_suggestions_mb
-    st.selectbox(
-        "ค้นหาคำจากประวัติ:",
-        note_options_mb,
-        key=f"mb_note_picker_{st.session_state.form_ver}",
-        on_change=on_select_suggested_note_mb,
-        label_visibility="collapsed",
-    )
-
-    top_chips_mb = smart_note_suggestions_mb[:4]
-    chip_cols_mb = st.columns(len(top_chips_mb))
-    for idx_c, chip_text in enumerate(top_chips_mb):
-      if chip_cols_mb[idx_c].button(
-          f"⚡ {chip_text}",
-          key=f"mb_chip_{idx_c}_{st.session_state.form_ver}",
-          use_container_width=True,
-      ):
-        st.session_state[note_input_key_mb] = chip_text
-        st.rerun()
-
-  note = st.text_input(
-      "Note (รายละเอียด)",
-      placeholder="พิมพ์รายละเอียด หรือเลือกจากคำแนะนำด้านบน...",
-      key=note_input_key_mb,
-  )
-
-  if st.button("Save Transaction", use_container_width=True):
-    if amount is None or amount <= 0:
-      st.error("กรุณาระบุจำนวนเงินครับ")
-    else:
-      if (
-          "เงินออม" in type_entry
-          and mb_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
-      ):
-        if len(selected_goals_split_mb) == 0:
-          st.error("❌ กรุณาเลือกเป้าหมายที่จะแบ่งเงินครับ")
-          st.stop()
-        total_pct = sum(alloc_pcts_mb.values())
-
-        if abs(total_pct - 100.0) > 0.1:
-          total_cap_sum = sum(caps_mb.values())
-          if total_cap_sum < 99.5:
-            st.error(
-                "❌ เงินล้นเป้าหมาย! (สล็อตตัน) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
-                " ในช่องด้านบนเพื่อให้ระบบมีสล็อตเก็บเงินส่วนที่ล้นครับ"
-            )
-            st.stop()
+        caps_mb = {}
+        for g in selected_goals_split_mb:
+          limit_amt = get_goal_limit(g, df_goals, is_withdraw_mode)
+          if current_amt > 0:
+            caps_mb[g] = min(100.0, (limit_amt / current_amt) * 100.0)
           else:
-            st.error(
-                f"❌ สัดส่วนรวมต้องเท่ากับ 100% (ตอนนี้รวมได้ {total_pct:.1f}%)"
-                " กรุณาเช็คตัวเลขและตัวล็อก 🔒 อีกครั้ง"
-            )
-            st.stop()
+            caps_mb[g] = 100.0
 
-      final_type = type_entry.split(" ")[1]
-      final_time = (
-          datetime.datetime.now(TZ_TH).time()
-          if time_shortcut == "⏱️ เวลาปัจจุบัน"
-          else parse_custom_time(
-              chosen_time_str, datetime.datetime.now(TZ_TH).time()
+        state_key, on_change_widget = setup_balance_logic(
+            "mb", selected_goals_split_mb, caps_mb
+        )
+
+        for idx, g in enumerate(selected_goals_split_mb):
+          raw_g_key = g.split(" (")[0]
+          _max = caps_mb[g]
+
+          st.session_state[f"mb_num_{g}"] = st.session_state[state_key][g]
+          st.session_state[f"mb_sld_{g}"] = st.session_state[state_key][g]
+
+          split_thb = current_amt * (st.session_state[state_key][g] / 100.0)
+          cap_text = f" / สูงสุด {_max:.1f}%" if _max < 100.0 else ""
+
+          st.markdown(
+              f"<span style='font-size:14px; font-weight:500;'>{raw_g_key}</span>"
+              f" <span style='font-size:13px; color:#2a9d8f;'> (฿{split_thb:,.0f}{cap_text})</span>",
+              unsafe_allow_html=True,
           )
+
+          if _max <= 0.0:
+            st.info(f"🎉 เป้าหมาย {raw_g_key} เต็มแล้ว!")
+            st.session_state[state_key][g] = 0.0
+          else:
+            col_num, col_sld, col_lock = st.columns([1.5, 3, 0.8])
+            with col_num:
+              st.number_input(
+                  "hidden_num",
+                  min_value=0.0,
+                  max_value=float(_max),
+                  step=1.0,
+                  format="%.1f",
+                  key=f"mb_num_{g}",
+                  on_change=on_change_widget,
+                  args=(g, "num"),
+                  label_visibility="collapsed",
+              )
+            with col_sld:
+              st.slider(
+                  "hidden_sld",
+                  min_value=0.0,
+                  max_value=float(_max),
+                  step=0.1,
+                  format="%.1f%%",
+                  key=f"mb_sld_{g}",
+                  on_change=on_change_widget,
+                  args=(g, "sld"),
+                  label_visibility="collapsed",
+              )
+            with col_lock:
+              st.checkbox("🔒", key=f"lock_mb_{g}", help="ล็อกสัดส่วน")
+
+        alloc_pcts_mb = st.session_state[state_key]
+
+        total_cap_sum = sum(caps_mb.values())
+        if total_cap_sum < 99.9 and current_amt > 0:
+          st.warning(
+              f"⚠️ เงินที่คุณระบุมากเกินกว่าเป้าหมายที่เลือกไว้จะรับได้!"
+              f" (ใส่ได้สูงสุด {total_cap_sum:.1f}%) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
+              " ในตัวเลือกด้านบนเพื่อรับยอดเงินที่ล้น"
+          )
+      else:
+        st.warning("⚠️ กรุณาเลือกเป้าหมายที่ต้องการแบ่งเงินด้านบนก่อนครับ")
+
+    # 💡 ระบบวิเคราะห์โน้ตแนะนำตามหมวดหมู่ (Smart Predictive Notes)
+    smart_note_suggestions_mb = get_smart_note_suggestions(df, main_cat, sub_cat)
+    note_input_key_mb = f"mb_note_{st.session_state.form_ver}"
+    if note_input_key_mb not in st.session_state:
+      st.session_state[note_input_key_mb] = ""
+
+    if smart_note_suggestions_mb:
+      st.caption(
+          "💡 แนะนำจากที่เคยพิมพ์ในหมวดนี้ (พิมพ์ค้นหาหรือคลิกเลือกได้เลย):"
       )
-      combined_datetime = datetime.datetime.combine(chosen_date, final_time)
 
-      popup_cat_display = ""
-      if final_type == "เงินออม":
-        if "เบิกออกมาใช้" in sav_action:
-          final_type = "ถอนเงินออม"
+      def on_select_suggested_note_mb():
+        chosen = st.session_state[f"mb_note_picker_{st.session_state.form_ver}"]
+        if chosen and chosen != "(พิมพ์ระบุเองด้านล่าง)":
+          st.session_state[note_input_key_mb] = chosen
 
-        if mb_alloc_mode == "🎯 เป้าหมายเดียว (Single)":
-          raw_goal_name = selected_goal_mb.split(" (")[0]
-          sub_cat_final = (
-              f"{action_name} [{raw_goal_name}]"
-              if raw_goal_name != "📦 คลังออมทั่วไป"
-              else action_name
+      note_options_mb = ["(พิมพ์ระบุเองด้านล่าง)"] + smart_note_suggestions_mb
+      st.selectbox(
+          "ค้นหาคำจากประวัติ:",
+          note_options_mb,
+          key=f"mb_note_picker_{st.session_state.form_ver}",
+          on_change=on_select_suggested_note_mb,
+          label_visibility="collapsed",
+      )
+
+      top_chips_mb = smart_note_suggestions_mb[:4]
+      chip_cols_mb = st.columns(len(top_chips_mb))
+      for idx_c, chip_text in enumerate(top_chips_mb):
+        if chip_cols_mb[idx_c].button(
+            f"⚡ {chip_text}",
+            key=f"mb_chip_{idx_c}_{st.session_state.form_ver}",
+            use_container_width=True,
+        ):
+          st.session_state[note_input_key_mb] = chip_text
+          st.rerun()
+
+    note = st.text_input(
+        "Note (รายละเอียด)",
+        placeholder="พิมพ์รายละเอียด หรือเลือกจากคำแนะนำด้านบน...",
+        key=note_input_key_mb,
+    )
+
+    if st.button("Save Transaction", use_container_width=True):
+      if amount is None or amount <= 0:
+        st.error("กรุณาระบุจำนวนเงินครับ")
+      else:
+        if (
+            "เงินออม" in type_entry
+            and mb_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
+        ):
+          if len(selected_goals_split_mb) == 0:
+            st.error("❌ กรุณาเลือกเป้าหมายที่จะแบ่งเงินครับ")
+            st.stop()
+          total_pct = sum(alloc_pcts_mb.values())
+
+          if abs(total_pct - 100.0) > 0.1:
+            total_cap_sum = sum(caps_mb.values())
+            if total_cap_sum < 99.5:
+              st.error(
+                  "❌ เงินล้นเป้าหมาย! (สล็อตตัน) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
+                  " ในช่องด้านบนเพื่อให้ระบบมีสล็อตเก็บเงินส่วนที่ล้นครับ"
+              )
+              st.stop()
+            else:
+              st.error(
+                  f"❌ สัดส่วนรวมต้องเท่ากับ 100% (ตอนนี้รวมได้ {total_pct:.1f}%)"
+                  " กรุณาเช็คตัวเลขและตัวล็อก 🔒 อีกครั้ง"
+              )
+              st.stop()
+
+        final_type = type_entry.split(" ")[1]
+        final_time = (
+            datetime.datetime.now(TZ_TH).time()
+            if time_shortcut == "⏱️ เวลาปัจจุบัน"
+            else parse_custom_time(
+                chosen_time_str, datetime.datetime.now(TZ_TH).time()
+            )
+        )
+        combined_datetime = datetime.datetime.combine(chosen_date, final_time)
+
+        popup_cat_display = ""
+        if final_type == "เงินออม":
+          if "เบิกออกมาใช้" in sav_action:
+            final_type = "ถอนเงินออม"
+
+          if mb_alloc_mode == "🎯 เป้าหมายเดียว (Single)":
+            raw_goal_name = selected_goal_mb.split(" (")[0]
+            sub_cat_final = (
+                f"{action_name} [{raw_goal_name}]"
+                if raw_goal_name != "📦 คลังออมทั่วไป"
+                else action_name
+            )
+            full_category = f"{main_cat}: {sub_cat_final}"
+            popup_cat_display = full_category
+
+            delta_val = (
+                float(amount) if final_type == "เงินออม" else -float(amount)
+            )
+            update_goal_saved_delta(raw_goal_name, delta_val)
+            sheet.append_row([
+                combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
+                final_type,
+                full_category,
+                amount,
+                note,
+                wallet_entry,
+                "",
+            ])
+
+          else:
+            popup_cat_display = (
+                f"{main_cat}: {action_name} (แบ่ง {len(alloc_pcts_mb)} เป้าหมาย)"
+            )
+            for g, pct in alloc_pcts_mb.items():
+              if pct > 0:
+                split_amt = float(amount) * (pct / 100.0)
+                raw_g_name = g.split(" (")[0]
+                sub_cat_final = (
+                    f"{action_name} [{raw_g_name}]"
+                    if raw_g_name != "📦 คลังออมทั่วไป"
+                    else action_name
+                )
+                full_category = f"{main_cat}: {sub_cat_final}"
+                split_note = (
+                    f"{note} (แบ่ง {pct:.1f}%)" if note else f"แบ่ง {pct:.1f}%"
+                )
+
+                delta_val = (
+                    float(split_amt)
+                    if final_type == "เงินออม"
+                    else -float(split_amt)
+                )
+                update_goal_saved_delta(raw_g_name, delta_val)
+                sheet.append_row([
+                    combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
+                    final_type,
+                    full_category,
+                    split_amt,
+                    split_note,
+                    wallet_entry,
+                    "",
+                ])
+        else:
+          full_category = (
+              f"{main_cat}: {sub_cat}" if sub_cat != "ทั่วไป" else main_cat
           )
-          full_category = f"{main_cat}: {sub_cat_final}"
           popup_cat_display = full_category
-
-          delta_val = float(amount) if final_type == "เงินออม" else -float(amount)
-          update_goal_saved_delta(raw_goal_name, delta_val)
           sheet.append_row([
               combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
               final_type,
@@ -1597,64 +2176,19 @@ if app_mode == "📱 Mobile Mode":
               amount,
               note,
               wallet_entry,
+              "",
           ])
 
-        else:
-          popup_cat_display = (
-              f"{main_cat}: {action_name} (แบ่ง {len(alloc_pcts_mb)} เป้าหมาย)"
-          )
-          for g, pct in alloc_pcts_mb.items():
-            if pct > 0:
-              split_amt = float(amount) * (pct / 100.0)
-              raw_g_name = g.split(" (")[0]
-              sub_cat_final = (
-                  f"{action_name} [{raw_g_name}]"
-                  if raw_g_name != "📦 คลังออมทั่วไป"
-                  else action_name
-              )
-              full_category = f"{main_cat}: {sub_cat_final}"
-              split_note = (
-                  f"{note} (แบ่ง {pct:.1f}%)" if note else f"แบ่ง {pct:.1f}%"
-              )
-
-              delta_val = (
-                  float(split_amt)
-                  if final_type == "เงินออม"
-                  else -float(split_amt)
-              )
-              update_goal_saved_delta(raw_g_name, delta_val)
-              sheet.append_row([
-                  combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
-                  final_type,
-                  full_category,
-                  split_amt,
-                  split_note,
-                  wallet_entry,
-              ])
-      else:
-        full_category = (
-            f"{main_cat}: {sub_cat}" if sub_cat != "ทั่วไป" else main_cat
-        )
-        popup_cat_display = full_category
-        sheet.append_row([
-            combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
-            final_type,
-            full_category,
-            amount,
-            note,
-            wallet_entry,
-        ])
-
-      st.session_state.form_ver += 1
-      st.session_state["tx_success_popup"] = {
-          "type": final_type,
-          "cat": popup_cat_display,
-          "amt": float(amount),
-          "wallet": wallet_entry,
-          "note": note,
-      }
-      fetch_main_data.clear()
-      st.rerun()
+        st.session_state.form_ver += 1
+        st.session_state["tx_success_popup"] = {
+            "type": final_type,
+            "cat": popup_cat_display,
+            "amt": float(amount),
+            "wallet": wallet_entry,
+            "note": note,
+        }
+        fetch_main_data.clear()
+        st.rerun()
 
   st.markdown("---")
   render_recent_5_transactions(df)
@@ -1699,6 +2233,7 @@ else:
                 float(row["จำนวนเงิน"]),
                 "บันทึกด่วน",
                 default_wallet,
+                "",
             ])
             fetch_main_data.clear()
             st.session_state["tx_success_popup"] = {
@@ -1741,6 +2276,9 @@ else:
 
       main_cat_dt = "ทั่วไป"
       sub_cat_dt = "ทั่วไป"
+      is_multi_mode_dt = False
+      multi_items_dt = []
+      multi_sub_dt, multi_disc_dt, multi_net_dt, multi_shop_dt = 0.0, 0.0, 0.0, ""
 
       if "โอนย้ายกระเป๋า" in type_entry:
         c_tf1, c_tf2 = st.columns(2)
@@ -1819,40 +2357,55 @@ else:
         action_name = sav_action.split(" ")[1]
         sub_cat_dt = action_name
       else:
+        c_mode_sel, c_sort_sel = st.columns([1.3, 1.2])
+        with c_mode_sel:
+          entry_style_dt = st.radio(
+              "รูปแบบการบันทึก:",
+              ["📝 รายการเดียว (Single)", "🧾 หลายรายการใน 1 บิล (Multi-Item)"],
+              horizontal=True,
+              key="dt_entry_style",
+          )
+          is_multi_mode_dt = "Multi-Item" in entry_style_dt
+        with c_sort_sel:
 
-        def on_sort_change_dt():
-          st.query_params["cat_sort"] = st.session_state.dt_cat_sort
+          def on_sort_change_dt():
+            st.query_params["cat_sort"] = st.session_state.dt_cat_sort
 
-        sort_choice_dt = st.radio(
-            "เรียงลำดับหมวดหมู่:",
-            SORT_MODES,
-            index=default_sort_idx,
-            horizontal=True,
-            key="dt_cat_sort",
-            on_change=on_sort_change_dt,
-        )
+          sort_choice_dt = st.radio(
+              "เรียงลำดับหมวดหมู่:",
+              SORT_MODES,
+              index=default_sort_idx,
+              horizontal=True,
+              key="dt_cat_sort",
+              on_change=on_sort_change_dt,
+          )
 
-        c_main, c_sub = st.columns(2)
-        with c_main:
-          raw_main_dt = (
-              list(SUB_CATEGORIES[type_entry].keys())
-              if SUB_CATEGORIES.get(type_entry)
-              else ["ทั่วไป"]
-          )
-          main_options = get_sorted_categories(
-              df, raw_main_dt, sort_choice_dt, is_sub=False
-          )
-          main_cat_dt = st.selectbox("Category", main_options, key="dt_main")
-        with c_sub:
-          raw_sub_dt = (
-              SUB_CATEGORIES[type_entry].get(main_cat_dt, ["ทั่วไป"])
-              if main_cat_dt in SUB_CATEGORIES.get(type_entry, {})
-              else ["ทั่วไป"]
-          )
-          sub_options = get_sorted_categories(
-              df, raw_sub_dt, sort_choice_dt, is_sub=True, parent_cat=main_cat_dt
-          )
-          sub_cat_dt = st.selectbox("Sub-category", sub_options, key="dt_sub")
+        if not is_multi_mode_dt:
+          c_main, c_sub = st.columns(2)
+          with c_main:
+            raw_main_dt = (
+                list(SUB_CATEGORIES[type_entry].keys())
+                if SUB_CATEGORIES.get(type_entry)
+                else ["ทั่วไป"]
+            )
+            main_options = get_sorted_categories(
+                df, raw_main_dt, sort_choice_dt, is_sub=False
+            )
+            main_cat_dt = st.selectbox("Category", main_options, key="dt_main")
+          with c_sub:
+            raw_sub_dt = (
+                SUB_CATEGORIES[type_entry].get(main_cat_dt, ["ทั่วไป"])
+                if main_cat_dt in SUB_CATEGORIES.get(type_entry, {})
+                else ["ทั่วไป"]
+            )
+            sub_options = get_sorted_categories(
+                df,
+                raw_sub_dt,
+                sort_choice_dt,
+                is_sub=True,
+                parent_cat=main_cat_dt,
+            )
+            sub_cat_dt = st.selectbox("Sub-category", sub_options, key="dt_sub")
 
       c_date_tool, c_time_tool = st.columns([1, 1])
       with c_date_tool:
@@ -1897,212 +2450,350 @@ else:
               key="dt_time_type",
           )
 
-      amount = st.number_input(
-          "Amount (THB)",
-          min_value=0.0,
-          step=50.0,
-          format="%.2f",
-          value=None,
-          placeholder="0.00",
-          key=f"dt_amount_{st.session_state.form_ver}",
-      )
+      if is_multi_mode_dt:
+        (
+            multi_items_dt,
+            multi_sub_dt,
+            multi_disc_dt,
+            multi_net_dt,
+            multi_shop_dt,
+        ) = render_multi_item_builder("dt", type_entry, sort_choice_dt)
 
-      alloc_pcts_dt = {}
-      if (
-          "เงินออม" in type_entry
-          and dt_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
-      ):
-        if len(selected_goals_split_dt) > 0:
-          st.markdown(
-              "<p style='font-size:14px; font-weight:600; color:#2a9d8f;"
-              " margin-bottom:5px;'>📊 ระบุสัดส่วน % (พิมพ์ตัวเลข หรือ"
-              " เลื่อนปรับอัตโนมัติ)</p>",
-              unsafe_allow_html=True,
-          )
-
-          current_amt = amount if amount else 0.0
-
-          caps_dt = {}
-          for g in selected_goals_split_dt:
-            limit_amt = get_goal_limit(g, df_goals, is_withdraw_mode)
-            if current_amt > 0:
-              caps_dt[g] = min(100.0, (limit_amt / current_amt) * 100.0)
-            else:
-              caps_dt[g] = 100.0
-
-          state_key, on_change_widget = setup_balance_logic(
-              "dt", selected_goals_split_dt, caps_dt
-          )
-
-          cols_pct = st.columns(2)
-          for idx, g in enumerate(selected_goals_split_dt):
-            with cols_pct[idx % 2]:
-              raw_g_key = g.split(" (")[0]
-              _max = caps_dt[g]
-
-              st.session_state[f"dt_num_{g}"] = st.session_state[state_key][g]
-              st.session_state[f"dt_sld_{g}"] = st.session_state[state_key][g]
-
-              split_thb = current_amt * (st.session_state[state_key][g] / 100.0)
-              cap_text = f" / สูงสุด {_max:.1f}%" if _max < 100.0 else ""
-
-              st.markdown(
-                  f"<span style='font-size:14px;"
-                  f" font-weight:500;'>{raw_g_key}</span> <span"
-                  f" style='font-size:13px; color:#2a9d8f;'>"
-                  f" (฿{split_thb:,.0f}{cap_text})</span>",
-                  unsafe_allow_html=True,
-              )
-
-              if _max <= 0.0:
-                st.info(f"🎉 เป้าหมายเต็มแล้ว!")
-                st.session_state[state_key][g] = 0.0
-              else:
-                c_num, c_sld, c_lock = st.columns([1.5, 3, 0.8])
-                with c_num:
-                  st.number_input(
-                      "hidden_num",
-                      min_value=0.0,
-                      max_value=float(_max),
-                      step=1.0,
-                      format="%.1f",
-                      key=f"dt_num_{g}",
-                      on_change=on_change_widget,
-                      args=(g, "num"),
-                      label_visibility="collapsed",
-                  )
-                with c_sld:
-                  st.slider(
-                      "hidden_sld",
-                      min_value=0.0,
-                      max_value=float(_max),
-                      step=0.1,
-                      format="%.1f%%",
-                      key=f"dt_sld_{g}",
-                      on_change=on_change_widget,
-                      args=(g, "sld"),
-                      label_visibility="collapsed",
-                  )
-                with c_lock:
-                  st.checkbox("🔒", key=f"lock_dt_{g}", help="ล็อกสัดส่วน")
-
-          alloc_pcts_dt = st.session_state[state_key]
-
-          total_cap_sum = sum(caps_dt.values())
-          if total_cap_sum < 99.9 and current_amt > 0:
-            st.warning(
-                f"⚠️ เงินที่คุณระบุมากเกินกว่าเป้าหมายที่เลือกไว้จะรับได้!"
-                f" (ใส่ได้สูงสุด {total_cap_sum:.1f}%) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
-                " ในตัวเลือกด้านบนเพื่อรับยอดเงินที่ล้น"
+        if st.button(
+            f"💾 บันทึกบิลรวม ({len(multi_items_dt)} รายการ •"
+            f" ฿{multi_net_dt:,.2f})",
+            use_container_width=True,
+            key="dt_save_multi_btn",
+        ):
+          if not multi_items_dt:
+            st.error("กรุณากรอกราคาสินค้าอย่างน้อย 1 รายการครับ")
+          elif multi_net_dt <= 0:
+            st.error("ยอดจ่ายจริงสุทธิต้องมากกว่า 0 บาท (ตรวจสอบส่วนลดอีกครั้งครับ)")
+          else:
+            final_type = type_entry.split(" ")[1]
+            final_time_dt = (
+                datetime.datetime.now(TZ_TH).time()
+                if time_shortcut_dt == "⏱️ เวลาปัจจุบัน"
+                else parse_custom_time(
+                    chosen_time_dt_str, datetime.datetime.now(TZ_TH).time()
+                )
             )
-        else:
-          st.warning("⚠️ กรุณาเลือกเป้าหมายที่ต้องการแบ่งเงินด้านบนก่อนครับ")
+            combined_datetime = datetime.datetime.combine(
+                chosen_date_dt, final_time_dt
+            )
+            dt_str = combined_datetime.strftime("%Y-%m-%d %H:%M:%S")
+            bill_id = f"B{datetime.datetime.now(TZ_TH).strftime('%y%m%d-%H%M%S-%f')[:17]}"
 
-      # 💡 ระบบวิเคราะห์โน้ตแนะนำตามหมวดหมู่ (Desktop Mode)
-      smart_note_suggestions_dt = get_smart_note_suggestions(
-          df, main_cat_dt, sub_cat_dt
-      )
-      note_input_key_dt = f"dt_note_{st.session_state.form_ver}"
-      if note_input_key_dt not in st.session_state:
-        st.session_state[note_input_key_dt] = ""
+            rows_to_add = []
+            popup_items = []
+            for it in multi_items_dt:
+              meta_str = build_bill_meta(
+                  bill_id,
+                  it["price"],
+                  multi_sub_dt,
+                  multi_disc_dt,
+                  multi_net_dt,
+                  multi_shop_dt,
+              )
+              rows_to_add.append([
+                  dt_str,
+                  final_type,
+                  it["full_cat"],
+                  float(it["net_price"]),
+                  it["note"],
+                  wallet_entry,
+                  meta_str,
+              ])
+              popup_items.append({
+                  "cat": it["full_cat"],
+                  "note": it["note"],
+                  "orig": it["price"],
+                  "net": it["net_price"],
+              })
 
-      if smart_note_suggestions_dt:
-        st.caption(
-            "💡 แนะนำจากที่เคยพิมพ์ในหมวดนี้ (พิมพ์ค้นหาหรือคลิกเลือกได้เลย):"
-        )
-
-        def on_select_suggested_note_dt():
-          chosen = st.session_state[
-              f"dt_note_picker_{st.session_state.form_ver}"
-          ]
-          if chosen and chosen != "(พิมพ์ระบุเองด้านล่าง)":
-            st.session_state[note_input_key_dt] = chosen
-
-        note_options_dt = ["(พิมพ์ระบุเองด้านล่าง)"] + smart_note_suggestions_dt
-        st.selectbox(
-            "ค้นหาคำจากประวัติ:",
-            note_options_dt,
-            key=f"dt_note_picker_{st.session_state.form_ver}",
-            on_change=on_select_suggested_note_dt,
-            label_visibility="collapsed",
-        )
-
-        top_chips_dt = smart_note_suggestions_dt[:5]
-        chip_cols_dt = st.columns(len(top_chips_dt))
-        for idx_c, chip_text in enumerate(top_chips_dt):
-          if chip_cols_dt[idx_c].button(
-              f"⚡ {chip_text}",
-              key=f"dt_chip_{idx_c}_{st.session_state.form_ver}",
-              use_container_width=True,
-          ):
-            st.session_state[note_input_key_dt] = chip_text
+            sheet.append_rows(rows_to_add)
+            st.session_state["dt_bill_item_ids"] = [0, 1]
+            st.session_state["dt_bill_next_id"] = 2
+            st.session_state.form_ver += 1
+            st.session_state["tx_success_popup"] = {
+                "type": final_type,
+                "cat": (
+                    f"บิลรวม {len(multi_items_dt)} รายการ"
+                    + (f" ({multi_shop_dt})" if multi_shop_dt else "")
+                ),
+                "amt": float(multi_net_dt),
+                "wallet": wallet_entry,
+                "note": "",
+                "bill_items": popup_items,
+                "bill_subtotal": multi_sub_dt,
+                "bill_discount": multi_disc_dt,
+            }
+            fetch_main_data.clear()
             st.rerun()
+      else:
+        amount = st.number_input(
+            "Amount (THB)",
+            min_value=0.0,
+            step=50.0,
+            format="%.2f",
+            value=None,
+            placeholder="0.00",
+            key=f"dt_amount_{st.session_state.form_ver}",
+        )
 
-      note = st.text_input(
-          "Note (รายละเอียด)",
-          placeholder="พิมพ์รายละเอียด หรือเลือกจากคำแนะนำด้านบน...",
-          key=note_input_key_dt,
-      )
+        alloc_pcts_dt = {}
+        if (
+            "เงินออม" in type_entry
+            and dt_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
+        ):
+          if len(selected_goals_split_dt) > 0:
+            st.markdown(
+                "<p style='font-size:14px; font-weight:600; color:#2a9d8f;"
+                " margin-bottom:5px;'>📊 ระบุสัดส่วน % (พิมพ์ตัวเลข หรือ"
+                " เลื่อนปรับอัตโนมัติ)</p>",
+                unsafe_allow_html=True,
+            )
 
-      if st.button("Save Transaction", use_container_width=True):
-        if amount is None or amount <= 0:
-          st.error("กรุณาระบุจำนวนเงินครับ")
-        else:
-          if (
-              "เงินออม" in type_entry
-              and dt_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
-          ):
-            if len(selected_goals_split_dt) == 0:
-              st.error("❌ กรุณาเลือกเป้าหมายที่จะแบ่งเงินครับ")
-              st.stop()
-            total_pct = sum(alloc_pcts_dt.values())
+            current_amt = amount if amount else 0.0
 
-            if abs(total_pct - 100.0) > 0.1:
-              total_cap_sum = sum(caps_dt.values())
-              if total_cap_sum < 99.5:
-                st.error(
-                    "❌ เงินล้นเป้าหมาย! (สล็อตตัน) กรุณาเพิ่ม '📦 คลังออมทั่วไป'"
-                    " ในช่องด้านบนเพื่อให้ระบบมีสล็อตเก็บเงินส่วนที่ล้นครับ"
-                )
-                st.stop()
+            caps_dt = {}
+            for g in selected_goals_split_dt:
+              limit_amt = get_goal_limit(g, df_goals, is_withdraw_mode)
+              if current_amt > 0:
+                caps_dt[g] = min(100.0, (limit_amt / current_amt) * 100.0)
               else:
-                st.error(
-                    f"❌ สัดส่วนรวมต้องเท่ากับ 100% (ตอนนี้รวมได้"
-                    f" {total_pct:.1f}%) กรุณาเช็คตัวเลขและตัวล็อก 🔒 อีกครั้ง"
+                caps_dt[g] = 100.0
+
+            state_key, on_change_widget = setup_balance_logic(
+                "dt", selected_goals_split_dt, caps_dt
+            )
+
+            cols_pct = st.columns(2)
+            for idx, g in enumerate(selected_goals_split_dt):
+              with cols_pct[idx % 2]:
+                raw_g_key = g.split(" (")[0]
+                _max = caps_dt[g]
+
+                st.session_state[f"dt_num_{g}"] = st.session_state[state_key][g]
+                st.session_state[f"dt_sld_{g}"] = st.session_state[state_key][g]
+
+                split_thb = current_amt * (
+                    st.session_state[state_key][g] / 100.0
                 )
+                cap_text = f" / สูงสุด {_max:.1f}%" if _max < 100.0 else ""
+
+                st.markdown(
+                    f"<span style='font-size:14px;"
+                    f" font-weight:500;'>{raw_g_key}</span> <span"
+                    f" style='font-size:13px; color:#2a9d8f;'>"
+                    f" (฿{split_thb:,.0f}{cap_text})</span>",
+                    unsafe_allow_html=True,
+                )
+
+                if _max <= 0.0:
+                  st.info(f"🎉 เป้าหมายเต็มแล้ว!")
+                  st.session_state[state_key][g] = 0.0
+                else:
+                  c_num, c_sld, c_lock = st.columns([1.5, 3, 0.8])
+                  with c_num:
+                    st.number_input(
+                        "hidden_num",
+                        min_value=0.0,
+                        max_value=float(_max),
+                        step=1.0,
+                        format="%.1f",
+                        key=f"dt_num_{g}",
+                        on_change=on_change_widget,
+                        args=(g, "num"),
+                        label_visibility="collapsed",
+                    )
+                  with c_sld:
+                    st.slider(
+                        "hidden_sld",
+                        min_value=0.0,
+                        max_value=float(_max),
+                        step=0.1,
+                        format="%.1f%%",
+                        key=f"dt_sld_{g}",
+                        on_change=on_change_widget,
+                        args=(g, "sld"),
+                        label_visibility="collapsed",
+                    )
+                  with c_lock:
+                    st.checkbox("🔒", key=f"lock_dt_{g}", help="ล็อกสัดส่วน")
+
+            alloc_pcts_dt = st.session_state[state_key]
+
+            total_cap_sum = sum(caps_dt.values())
+            if total_cap_sum < 99.9 and current_amt > 0:
+              st.warning(
+                  f"⚠️ เงินที่คุณระบุมากเกินกว่าเป้าหมายที่เลือกไว้จะรับได้!"
+                  f" (ใส่ได้สูงสุด {total_cap_sum:.1f}%) กรุณาเพิ่ม '📦"
+                  " คลังออมทั่วไป' ในตัวเลือกด้านบนเพื่อรับยอดเงินที่ล้น"
+              )
+          else:
+            st.warning("⚠️ กรุณาเลือกเป้าหมายที่ต้องการแบ่งเงินด้านบนก่อนครับ")
+
+        # 💡 ระบบวิเคราะห์โน้ตแนะนำตามหมวดหมู่ (Desktop Mode)
+        smart_note_suggestions_dt = get_smart_note_suggestions(
+            df, main_cat_dt, sub_cat_dt
+        )
+        note_input_key_dt = f"dt_note_{st.session_state.form_ver}"
+        if note_input_key_dt not in st.session_state:
+          st.session_state[note_input_key_dt] = ""
+
+        if smart_note_suggestions_dt:
+          st.caption(
+              "💡 แนะนำจากที่เคยพิมพ์ในหมวดนี้ (พิมพ์ค้นหาหรือคลิกเลือกได้เลย):"
+          )
+
+          def on_select_suggested_note_dt():
+            chosen = st.session_state[
+                f"dt_note_picker_{st.session_state.form_ver}"
+            ]
+            if chosen and chosen != "(พิมพ์ระบุเองด้านล่าง)":
+              st.session_state[note_input_key_dt] = chosen
+
+          note_options_dt = [
+              "(พิมพ์ระบุเองด้านล่าง)"
+          ] + smart_note_suggestions_dt
+          st.selectbox(
+              "ค้นหาคำจากประวัติ:",
+              note_options_dt,
+              key=f"dt_note_picker_{st.session_state.form_ver}",
+              on_change=on_select_suggested_note_dt,
+              label_visibility="collapsed",
+          )
+
+          top_chips_dt = smart_note_suggestions_dt[:5]
+          chip_cols_dt = st.columns(len(top_chips_dt))
+          for idx_c, chip_text in enumerate(top_chips_dt):
+            if chip_cols_dt[idx_c].button(
+                f"⚡ {chip_text}",
+                key=f"dt_chip_{idx_c}_{st.session_state.form_ver}",
+                use_container_width=True,
+            ):
+              st.session_state[note_input_key_dt] = chip_text
+              st.rerun()
+
+        note = st.text_input(
+            "Note (รายละเอียด)",
+            placeholder="พิมพ์รายละเอียด หรือเลือกจากคำแนะนำด้านบน...",
+            key=note_input_key_dt,
+        )
+
+        if st.button("Save Transaction", use_container_width=True):
+          if amount is None or amount <= 0:
+            st.error("กรุณาระบุจำนวนเงินครับ")
+          else:
+            if (
+                "เงินออม" in type_entry
+                and dt_alloc_mode == "🔀 แบ่งหลายเป้าหมาย (Split)"
+            ):
+              if len(selected_goals_split_dt) == 0:
+                st.error("❌ กรุณาเลือกเป้าหมายที่จะแบ่งเงินครับ")
                 st.stop()
+              total_pct = sum(alloc_pcts_dt.values())
 
-          final_type = type_entry.split(" ")[1]
-          final_time_dt = (
-              datetime.datetime.now(TZ_TH).time()
-              if time_shortcut_dt == "⏱️ เวลาปัจจุบัน"
-              else parse_custom_time(
-                  chosen_time_dt_str, datetime.datetime.now(TZ_TH).time()
+              if abs(total_pct - 100.0) > 0.1:
+                total_cap_sum = sum(caps_dt.values())
+                if total_cap_sum < 99.5:
+                  st.error(
+                      "❌ เงินล้นเป้าหมาย! (สล็อตตัน) กรุณาเพิ่ม '📦"
+                      " คลังออมทั่วไป' ในช่องด้านบนเพื่อให้ระบบมีสล็อตเก็บเงินส่วนที่ล้นครับ"
+                  )
+                  st.stop()
+                else:
+                  st.error(
+                      f"❌ สัดส่วนรวมต้องเท่ากับ 100% (ตอนนี้รวมได้"
+                      f" {total_pct:.1f}%) กรุณาเช็คตัวเลขและตัวล็อก 🔒 อีกครั้ง"
+                  )
+                  st.stop()
+
+            final_type = type_entry.split(" ")[1]
+            final_time_dt = (
+                datetime.datetime.now(TZ_TH).time()
+                if time_shortcut_dt == "⏱️ เวลาปัจจุบัน"
+                else parse_custom_time(
+                    chosen_time_dt_str, datetime.datetime.now(TZ_TH).time()
+                )
+            )
+            combined_datetime = datetime.datetime.combine(
+                chosen_date_dt, final_time_dt
+            )
+
+            popup_cat_display = ""
+            if final_type == "เงินออม":
+              if "เบิกออกมาใช้" in sav_action:
+                final_type = "ถอนเงินออม"
+
+              if dt_alloc_mode == "🎯 เป้าหมายเดียว (Single)":
+                raw_goal_name = selected_goal_dt.split(" (")[0]
+                sub_cat_final = (
+                    f"{action_name} [{raw_goal_name}]"
+                    if raw_goal_name != "📦 คลังออมทั่วไป"
+                    else action_name
+                )
+                full_category = f"{main_cat_dt}: {sub_cat_final}"
+                popup_cat_display = full_category
+
+                delta_val = (
+                    float(amount) if final_type == "เงินออม" else -float(amount)
+                )
+                update_goal_saved_delta(raw_goal_name, delta_val)
+                sheet.append_row([
+                    combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
+                    final_type,
+                    full_category,
+                    amount,
+                    note,
+                    wallet_entry,
+                    "",
+                ])
+
+              else:
+                popup_cat_display = (
+                    f"{main_cat_dt}: {action_name} (แบ่ง {len(alloc_pcts_dt)}"
+                    " เป้าหมาย)"
+                )
+                for g, pct in alloc_pcts_dt.items():
+                  if pct > 0:
+                    split_amt = float(amount) * (pct / 100.0)
+                    raw_g_name = g.split(" (")[0]
+                    sub_cat_final = (
+                        f"{action_name} [{raw_g_name}]"
+                        if raw_g_name != "📦 คลังออมทั่วไป"
+                        else action_name
+                    )
+                    full_category = f"{main_cat_dt}: {sub_cat_final}"
+                    split_note = (
+                        f"{note} (แบ่ง {pct:.1f}%)"
+                        if note
+                        else f"แบ่ง {pct:.1f}%"
+                    )
+
+                    delta_val = (
+                        float(split_amt)
+                        if final_type == "เงินออม"
+                        else -float(split_amt)
+                    )
+                    update_goal_saved_delta(raw_g_name, delta_val)
+                    sheet.append_row([
+                        combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
+                        final_type,
+                        full_category,
+                        split_amt,
+                        split_note,
+                        wallet_entry,
+                        "",
+                    ])
+            else:
+              full_category = (
+                  f"{main_cat_dt}: {sub_cat_dt}"
+                  if sub_cat_dt != "ทั่วไป"
+                  else main_cat_dt
               )
-          )
-          combined_datetime = datetime.datetime.combine(
-              chosen_date_dt, final_time_dt
-          )
-
-          popup_cat_display = ""
-          if final_type == "เงินออม":
-            if "เบิกออกมาใช้" in sav_action:
-              final_type = "ถอนเงินออม"
-
-            if dt_alloc_mode == "🎯 เป้าหมายเดียว (Single)":
-              raw_goal_name = selected_goal_dt.split(" (")[0]
-              sub_cat_final = (
-                  f"{action_name} [{raw_goal_name}]"
-                  if raw_goal_name != "📦 คลังออมทั่วไป"
-                  else action_name
-              )
-              full_category = f"{main_cat_dt}: {sub_cat_final}"
               popup_cat_display = full_category
-
-              delta_val = (
-                  float(amount) if final_type == "เงินออม" else -float(amount)
-              )
-              update_goal_saved_delta(raw_goal_name, delta_val)
               sheet.append_row([
                   combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
                   final_type,
@@ -2110,67 +2801,19 @@ else:
                   amount,
                   note,
                   wallet_entry,
+                  "",
               ])
 
-            else:
-              popup_cat_display = (
-                  f"{main_cat_dt}: {action_name} (แบ่ง {len(alloc_pcts_dt)}"
-                  " เป้าหมาย)"
-              )
-              for g, pct in alloc_pcts_dt.items():
-                if pct > 0:
-                  split_amt = float(amount) * (pct / 100.0)
-                  raw_g_name = g.split(" (")[0]
-                  sub_cat_final = (
-                      f"{action_name} [{raw_g_name}]"
-                      if raw_g_name != "📦 คลังออมทั่วไป"
-                      else action_name
-                  )
-                  full_category = f"{main_cat_dt}: {sub_cat_final}"
-                  split_note = (
-                      f"{note} (แบ่ง {pct:.1f}%)" if note else f"แบ่ง {pct:.1f}%"
-                  )
-
-                  delta_val = (
-                      float(split_amt)
-                      if final_type == "เงินออม"
-                      else -float(split_amt)
-                  )
-                  update_goal_saved_delta(raw_g_name, delta_val)
-                  sheet.append_row([
-                      combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
-                      final_type,
-                      full_category,
-                      split_amt,
-                      split_note,
-                      wallet_entry,
-                  ])
-          else:
-            full_category = (
-                f"{main_cat_dt}: {sub_cat_dt}"
-                if sub_cat_dt != "ทั่วไป"
-                else main_cat_dt
-            )
-            popup_cat_display = full_category
-            sheet.append_row([
-                combined_datetime.strftime("%Y-%m-%d %H:%M:%S"),
-                final_type,
-                full_category,
-                amount,
-                note,
-                wallet_entry,
-            ])
-
-          st.session_state.form_ver += 1
-          st.session_state["tx_success_popup"] = {
-              "type": final_type,
-              "cat": popup_cat_display,
-              "amt": float(amount),
-              "wallet": wallet_entry,
-              "note": note,
-          }
-          fetch_main_data.clear()
-          st.rerun()
+            st.session_state.form_ver += 1
+            st.session_state["tx_success_popup"] = {
+                "type": final_type,
+                "cat": popup_cat_display,
+                "amt": float(amount),
+                "wallet": wallet_entry,
+                "note": note,
+            }
+            fetch_main_data.clear()
+            st.rerun()
 
     with col_recent:
       render_recent_5_transactions(df)
@@ -2410,6 +3053,7 @@ else:
                         float(abs(diff_w)),
                         "คาลิเบรทยอดเงินจริง",
                         w,
+                        "",
                     ])
                   else:
                     sheet.append_row([
@@ -2419,6 +3063,7 @@ else:
                         float(abs(diff_w)),
                         "คาลิเบรทยอดเงินจริง",
                         w,
+                        "",
                     ])
             if changed:
               fetch_main_data.clear()
@@ -3533,6 +4178,7 @@ else:
                   float(d_amt),
                   f"หารบิล: {d_desc.strip()}",
                   d_wallet,
+                  "",
               ])
 
               fetch_receivables.clear()
@@ -3606,6 +4252,7 @@ else:
                     selected_item["amt"],
                     f"ได้รับคืนเงินทดจ่าย: {selected_item['desc']}",
                     return_wallet,
+                    "",
                 ])
 
                 fetch_receivables.clear()
@@ -4031,13 +4678,13 @@ else:
 
     if not df.empty:
       with st.expander(
-          "🔍 โหมดค้นหาและกรองดูข้อมูล (Smart Data Explorer - เช็คยอดง่าย)",
+          "🔍 โหมดค้นหาและกรองดูข้อมูล (Smart Data Explorer - เช็คยอดธนาคารง่าย)",
           expanded=True,
       ):
         s_col1, s_col2, s_col3 = st.columns([1.5, 1, 1])
         with s_col1:
           search_txt = st.text_input(
-              "🔎 ค้นหาคำในรายละเอียด / หมวดหมู่:",
+              "🔎 ค้นหาคำในรายละเอียด / หมวดหมู่ / ชื่อร้าน:",
               placeholder="เช่น 7-11, ชาบู, ค่าไฟ...",
           )
         with s_col2:
@@ -4050,6 +4697,16 @@ else:
               "💳 กรองกระเป๋า:", ["ทั้งหมด"] + wallet_list
           )
 
+        explorer_view_mode = st.radio(
+            "มุมมองการตรวจสอบ:",
+            [
+                "🧾 รวมตามบิล (เทียบยอดธนาคารทีละก้อน)",
+                "📋 แยกรายการย่อย (ดูทุกแถว)",
+            ],
+            horizontal=True,
+            key="explorer_view_mode_radio",
+        )
+
         df_explored = df.copy()
         if search_txt.strip():
           df_explored = df_explored[
@@ -4057,6 +4714,9 @@ else:
               .astype(str)
               .str.contains(search_txt, case=False, na=False)
               | df_explored["หมวดหมู่"]
+              .astype(str)
+              .str.contains(search_txt, case=False, na=False)
+              | df_explored["ร้านค้าบิล"]
               .astype(str)
               .str.contains(search_txt, case=False, na=False)
           ]
@@ -4069,27 +4729,78 @@ else:
         total_rows_exp = len(df_explored)
         total_sum_exp = df_explored["จำนวนเงิน"].sum()
 
-        st.markdown(
-            f"**💡 พบข้อมูลทั้งหมด `{total_rows_exp}` รายการ | รวมเป็นเงิน"
-            f" `฿{total_sum_exp:,.2f}`**"
-        )
-        st.dataframe(
-            df_explored[[
-                "วันที่",
-                "ประเภท",
-                "หมวดหมู่",
-                "จำนวนเงิน",
-                "รายละเอียด",
-                "กระเป๋า",
-            ]],
-            use_container_width=True,
-            hide_index=True,
-        )
+        if "รวมตามบิล" in explorer_view_mode:
+          grouped_exp = build_grouped_history(df_explored, max_entries=None)
+          summary_rows = []
+          for g_it in grouped_exp:
+            if g_it["is_bill"]:
+              item_desc = " + ".join(
+                  [
+                      f"{x['note'] if x['note'] else x['sub_cat']} ({x['net']:,.2f})"
+                      for x in g_it["items"]
+                  ]
+              )
+              shop_lbl = f"[{g_it['shop']}] " if g_it["shop"] else ""
+              summary_rows.append({
+                  "วันที่": g_it["date"],
+                  "ประเภท": f"🧾 {g_it['type']} ({len(g_it['items'])} รายการ)",
+                  "ยอดจ่ายจริง (เทียบธนาคาร)": g_it["net_total"],
+                  "ส่วนลด": g_it["discount"],
+                  "รายละเอียดรายการย่อยในบิล": f"{shop_lbl}{item_desc}",
+                  "กระเป๋า": g_it["wallet"],
+              })
+            else:
+              summary_rows.append({
+                  "วันที่": g_it["date"],
+                  "ประเภท": g_it["type"],
+                  "ยอดจ่ายจริง (เทียบธนาคาร)": g_it["net_total"],
+                  "ส่วนลด": 0.0,
+                  "รายละเอียดรายการย่อยในบิล": (
+                      f"{g_it['cat']} — {g_it['note']}"
+                      if g_it["note"]
+                      else g_it["cat"]
+                  ),
+                  "กระเป๋า": g_it["wallet"],
+              })
+          st.markdown(
+              f"**💡 พบทั้งหมด `{len(summary_rows)}` บิล/รายการ (จาก"
+              f" `{total_rows_exp}` แถวย่อย) | รวมเป็นเงิน"
+              f" `฿{total_sum_exp:,.2f}`**"
+          )
+          if summary_rows:
+            st.dataframe(
+                pd.DataFrame(summary_rows),
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "ยอดจ่ายจริง (เทียบธนาคาร)": st.column_config.NumberColumn(
+                        format="฿ %.2f"
+                    ),
+                    "ส่วนลด": st.column_config.NumberColumn(format="฿ %.2f"),
+                },
+            )
+        else:
+          st.markdown(
+              f"**💡 พบข้อมูลทั้งหมด `{total_rows_exp}` รายการ | รวมเป็นเงิน"
+              f" `฿{total_sum_exp:,.2f}`**"
+          )
+          st.dataframe(
+              df_explored[[
+                  "วันที่",
+                  "ประเภท",
+                  "หมวดหมู่",
+                  "จำนวนเงิน",
+                  "รายละเอียด",
+                  "กระเป๋า",
+                  "บิล_ID",
+              ]],
+              use_container_width=True,
+              hide_index=True,
+          )
 
       st.markdown("#### 🛠️ ตารางแก้ไขข้อมูลดิบ (Full Editor - บันทึกลงคลาวด์)")
       st.caption(
-          "💡 รายการล่าสุดอยู่แถวบนสุดเสมอ | คอลัมน์ 'ประเภท' และ 'กระเป๋า'"
-          " เป็นเมนูดรอปดาวน์คลิกเลือกได้เลยครับ"
+          "💡 รายการล่าสุดอยู่แถวบนสุดเสมอ | คอลัมน์ 'รหัสบิล' ใช้เชื่อมรายการย่อยในบิลเดียวกัน (ไม่ต้องแก้ไขหากไม่จำเป็น)"
       )
 
       clean_df_edit = df[[
@@ -4099,6 +4810,7 @@ else:
           "จำนวนเงิน",
           "รายละเอียด",
           "กระเป๋า",
+          "รหัสบิล",
       ]].copy()
       clean_df_edit["วันที่"] = clean_df_edit["วันที่"].astype(str)
       clean_df_edit = clean_df_edit.sort_values(by="วันที่", ascending=False)
@@ -4135,8 +4847,9 @@ else:
               "วันที่": st.column_config.TextColumn(
                   "วันที่และเวลา (YYYY-MM-DD HH:MM:SS)"
               ),
+              "รหัสบิล": st.column_config.TextColumn("รหัสบิล (System Tag)"),
           },
-          key="editor_finance_v79",
+          key="editor_finance_v81",
       )
       if st.button("💾 Save Data to Cloud", use_container_width=True):
         clean_save_df = edited_df.fillna("")
@@ -4166,11 +4879,9 @@ else:
         " เดิมอัตโนมัติทุกครั้งที่จ่ายค่างวด"
     )
 
-    # --- สรุปภาพรวมทุกสัญญาที่กำลังผ่อน ---
     active_loans_count = 0
     total_monthly_emi = 0.0
     total_rem_principal = 0.0
-    total_active_principal = 0.0
 
     if not df_loans.empty:
       for _, l_row in df_loans.iterrows():
@@ -4183,7 +4894,6 @@ else:
         if l_paid < l_m:
           active_loans_count += 1
           total_monthly_emi += l_emi
-          total_active_principal += l_p
           if l_paid == 0:
             total_rem_principal += l_p
           elif not l_sched.empty and l_paid <= len(l_sched):
@@ -4217,7 +4927,6 @@ else:
         unsafe_allow_html=True,
     )
 
-    # --- ฟอร์มเปิดสัญญาเงินกู้ใหม่ (เพิ่มแถวใหม่ ไม่ทับสัญญาเดิม) ---
     with st.expander("➕ เปิดสัญญาเงินกู้ก้อนใหม่ (Add New Loan Contract)"):
       loan_goal_options = get_dynamic_goal_options(is_withdraw=True)
       with st.form("loan_add_new_form", clear_on_submit=True):
@@ -4268,7 +4977,6 @@ else:
                 inp_source_goal, df_goals, is_withdraw=True
             )
 
-            # ป้องกันการกู้เกินยอดที่มีใน Goal ที่เลือก เพื่อไม่ให้กระทบ Goal อื่น
             if (
                 raw_goal_name != "📦 คลังออมทั่วไป"
                 and float(inp_principal) > avail_in_goal + 0.01
@@ -4294,7 +5002,6 @@ else:
                   "%Y-%m-%d %H:%M:%S"
               )
 
-              # 1. เพิ่มสัญญาใหม่ต่อท้ายในชีต Loans
               loan_sheet.append_row([
                   float(inp_principal),
                   float(inp_rate),
@@ -4307,10 +5014,8 @@ else:
                   "🟢 กำลังผ่อน",
               ])
 
-              # 2. หักยอดสะสมออกจาก Goal ที่เลือก (ถ้าไม่ใช่คลังทั่วไป)
               update_goal_saved_delta(raw_goal_name, -float(inp_principal))
 
-              # 3. บันทึกรายการกู้เงินออมลงชีตหลัก (หักออมสิน -> เข้ากระเป๋าที่เลือก)
               loan_cat = (
                   f"บริหารเงินออม: กู้เงินออม [{raw_goal_name}]"
                   if raw_goal_name != "📦 คลังออมทั่วไป"
@@ -4323,6 +5028,7 @@ else:
                   float(inp_principal),
                   f"เปิดสัญญาเงินกู้: {final_title}",
                   inp_target_wallet,
+                  "",
               ])
 
               fetch_loans.clear()
@@ -4336,7 +5042,6 @@ else:
 
     st.markdown("---")
 
-    # --- เลือกดูและจัดการรายสัญญา ---
     if df_loans.empty:
       st.info("ยังไม่มีสัญญาเงินกู้ในระบบ กดปุ่มด้านบนเพื่อเปิดสัญญาแรกได้เลยครับ")
     else:
@@ -4350,7 +5055,6 @@ else:
             f" ({l_paid_i}/{l_m_i} งวด) • ยืมจาก: {r['แหล่งเงิน (Goal)']}"
         )
 
-      # ตั้งค่าเริ่มต้นให้เลือกสัญญาที่กำลังผ่อนอันแรก
       default_loan_idx = 0
       for idx, r in df_loans.iterrows():
         if int(r["งวดที่จ่ายแล้ว"]) < int(r["ระยะเวลาเดือน"]):
@@ -4441,7 +5145,6 @@ else:
       current_real_month = datetime.datetime.now(TZ_TH).strftime("%Y-%m")
       is_paid_this_month = db_last_paid_month == current_real_month
 
-      # ดึงยอดเงินต้นและดอกเบี้ยของงวดถัดไปที่จะจ่าย
       next_paid_count = current_month_paid + 1
       next_principal = 0.0
       next_interest = 0.0
@@ -4500,19 +5203,16 @@ else:
               use_container_width=True,
               key=f"btn_pay_{loan_sheet_row}",
           ):
-            # 1. อัปเดตสถานะงวดในชีต Loans ตามแถวของสัญญานี้
             loan_sheet.update_cell(loan_sheet_row, 4, next_paid_count)
             loan_sheet.update_cell(loan_sheet_row, 5, current_real_month)
             if next_paid_count >= db_months:
               loan_sheet.update_cell(loan_sheet_row, 9, "✅ ปิดสัญญาแล้ว")
 
-            # 2. คืนเงินต้น (หรือเงินต้น+ดอกเบี้ย) กลับเข้า Goal ต้นทาง
             goal_return_amt = (
                 emi_amount if add_interest_to_goal else next_principal
             )
             update_goal_saved_delta(loan_source_goal, goal_return_amt)
 
-            # 3. บันทึกรายการคืนเงินกู้ออมลงชีตหลัก
             now_str = datetime.datetime.now(TZ_TH).strftime("%Y-%m-%d %H:%M:%S")
             repay_cat = (
                 f"บริหารเงินออม: คืนเงินกู้ออม [{loan_source_goal}]"
@@ -4530,6 +5230,7 @@ else:
                     f" ฿{next_principal:,.2f} + ดอก ฿{next_interest:,.2f})"
                 ),
                 pay_wallet,
+                "",
             ])
 
             fetch_loans.clear()
@@ -4597,7 +5298,6 @@ else:
             hide_index=True,
         )
 
-      # --- ตารางจัดการสัญญาทั้งหมด (แก้ไข/ลบ) ---
       with st.expander("🛠️ จัดการสัญญาเงินกู้ทั้งหมด (แก้ไข / ลบสัญญา)"):
         st.caption(
             "💡 สามารถแก้ชื่อสัญญา เปลี่ยนแหล่งเงิน (Goal) ที่ผูกไว้"
