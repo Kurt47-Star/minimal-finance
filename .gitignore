@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.env
+bridge/node-proxy/node_modules/
+bridge/node-proxy/.env
+.DS_Store
+*.log

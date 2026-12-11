@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="th" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Minimal Finance Pro — Personal Finance & Google Sheets Sync</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230d9488'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='800' font-size='19'%3E%E0%B8%BF%3C/text%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="Minimal Finance Pro — Clean personal finance manager with multi-wallet balances, multi-item receipt splitting, cycle analytics, receivables, savings goals, and multi-loan simulator synced to Google Sheets."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Thai:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      // Prevent flash of unstyled theme before CSS loads
+      (function () {
+        try {
+          const saved = localStorage.getItem('mfp_theme') || 'system';
+          const resolved =
+            saved === 'system'
+              ? window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light'
+              : saved;
+          document.documentElement.setAttribute('data-theme', resolved);
+        } catch (e) {}
+      })();
+    </script>
+    <link rel="stylesheet" href="./css/theme.css" />
+    <link rel="stylesheet" href="./css/layout.css" />
+    <link rel="stylesheet" href="./css/components.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar" role="banner">
+        <div class="topbar-inner">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">฿</span>
+            <div class="brand-copy">
+              <span class="brand-name">Minimal Finance Pro</span>
+              <span id="connection-badge" class="conn-badge conn-demo" title="คลิกเพื่อตั้งค่าการเชื่อมต่อ Google Sheets">
+                <span class="conn-dot"></span>
+                <span id="connection-badge-text">Demo Mode</span>
+              </span>
+            </div>
+          </div>
+
+          <nav id="desktop-nav" class="desktop-nav" aria-label="Main Navigation"></nav>
+
+          <div class="topbar-actions">
+            <button id="btn-sync" class="icon-btn" type="button" title="ดึงข้อมูลสดจาก Google Sheets (Clear Cache)">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+                <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
+                <path d="M16 16h5v5" />
+              </svg>
+              <span class="btn-label-desktop">Sync</span>
+            </button>
+
+            <button id="btn-layout-toggle" class="icon-btn" type="button" title="สลับโหมดแสดงผล (Desktop / Mobile)">
+              <span id="layout-toggle-icon" aria-hidden="true">📱</span>
+              <span id="layout-toggle-label" class="btn-label-desktop">Desktop</span>
+            </button>
+
+            <button id="btn-theme-toggle" class="icon-btn" type="button" title="สลับธีม Light / Dark">
+              <span id="theme-toggle-icon" aria-hidden="true">🌙</span>
+            </button>
+
+            <button id="btn-connect" class="icon-btn" type="button" title="ตั้งค่าการเชื่อมต่อ Google Sheets">
+              <svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div id="demo-banner" class="demo-banner hidden" role="status">
+        <div class="demo-banner-inner">
+          <span>
+            <strong>โหมดทดลองใช้งาน (Demo Mode):</strong> ข้อมูลทั้งหมดถูกจำลองในเครื่องเพื่อทดสอบ UI — เชื่อมต่อ Google Sheets "Minimal Finance Pro" ได้ตลอดเวลา
+          </span>
+          <button id="btn-banner-connect" class="btn btn-sm btn-primary" type="button">เชื่อมต่อ Google Sheets</button>
+        </div>
+      </div>
+
+      <main class="main-container" role="main">
+        <section id="wallet-strip-root" class="wallet-strip-section" aria-label="Wallet Balances"></section>
+        <div id="view-root" class="view-root" aria-live="polite"></div>
+      </main>
+
+      <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile Navigation"></nav>
+    </div>
+
+    <div id="modal-root" aria-live="assertive"></div>
+    <div id="toast-root" class="toast-container" aria-live="polite"></div>
+
+    <script type="module" src="./js/main.js"></script>
+  </body>
+</html>
