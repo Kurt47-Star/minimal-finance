@@ -5,7 +5,10 @@
  */
 
 import { prorateDiscount } from '../services/billCodec.js';
-import { getSmartNoteSuggestions, getSortedCategories } from '../services/smartHelpers.js';
+import {
+  getQuickNoteSuggestionsWithStats,
+  getSortedCategories,
+} from '../services/smartHelpers.js';
 import { escapeHtml, formatCurrency } from '../services/formatters.js';
 
 export function createMultiItemState(mainCategories, catSubMap) {
@@ -21,7 +24,10 @@ export function createMultiItemState(mainCategories, catSubMap) {
   };
 }
 
-export function renderMultiItemBuilder(container, { state, transactions, catSubMap, sortMode, onChange }) {
+export function renderMultiItemBuilder(
+  container,
+  { state, transactions, learnedQuickNotes = [], catSubMap, sortMode, onChange }
+) {
   const rawMains = Object.keys(catSubMap || {});
   const sortedMains = getSortedCategories(transactions, rawMains.length ? rawMains : ['ทั่วไป'], sortMode);
 
@@ -50,7 +56,10 @@ export function renderMultiItemBuilder(container, { state, transactions, catSubM
         isSub: true,
         parentCat: item.mainCat,
       });
-      const suggestions = getSmartNoteSuggestions(transactions, item.mainCat, item.subCat, 5);
+      const suggestions = getQuickNoteSuggestionsWithStats(transactions, item.mainCat, item.subCat, {
+        learnedNotes: learnedQuickNotes,
+        limit: 5,
+      });
       const listId = `mi-notes-${idx}`;
 
       return `
@@ -117,12 +126,25 @@ export function renderMultiItemBuilder(container, { state, transactions, catSubM
               class="input mi-note"
               data-idx="${idx}"
               list="${listId}"
-              placeholder="พิมพ์ชื่อสินค้า หรือเลือกจากประวัติ..."
+              placeholder="พิมพ์ชื่อสินค้า หรือคลิก Quick Note ด้านล่าง (พิมพ์ใหม่จะจำอัตโนมัติ)..."
               value="${escapeHtml(item.note)}"
             />
             <datalist id="${listId}">
-              ${suggestions.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('')}
+              ${suggestions.map((s) => `<option value="${escapeHtml(s.note)}"></option>`).join('')}
             </datalist>
+            ${
+              suggestions.length > 0
+                ? `<div class="chip-list" style="margin-top:6px;">
+                    ${suggestions
+                      .slice(0, 4)
+                      .map(
+                        (s) =>
+                          `<button type="button" class="chip mi-note-chip" data-idx="${idx}" data-note="${escapeHtml(s.note)}" style="font-size:11.5px; padding:3px 9px;">${escapeHtml(s.note)} <span style="opacity:0.65;">×${s.count}</span></button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
           </div>
         </div>
       `;
@@ -253,6 +275,17 @@ export function renderMultiItemBuilder(container, { state, transactions, catSubM
     inp.addEventListener('input', () => {
       const idx = Number(inp.dataset.idx);
       state.items[idx].note = inp.value;
+      updateSummaryOnly();
+    });
+  });
+
+  container.querySelectorAll('.mi-note-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const idx = Number(chip.dataset.idx);
+      const note = chip.dataset.note;
+      state.items[idx].note = note;
+      const inp = container.querySelector(`.mi-note[data-idx="${idx}"]`);
+      if (inp) inp.value = note;
       updateSummaryOnly();
     });
   });

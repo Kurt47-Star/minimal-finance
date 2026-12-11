@@ -659,3 +659,814 @@ export function getDynamicGoalSlots(goals, totalSavingsPool, isWithdraw = false)
 
   return slots;
 }
+
+/**
+ * Classify a transaction into one of the 4 core cashflow pillars for daily analytics:
+ *   'income' | 'expense' | 'savings' | 'investment' | null
+ */
+export function classifyCashflowPillar(tx) {
+  const t = String(tx.type || '');
+  const c = String(tx.category || '');
+  const n = String(tx.note || '');
+
+  if (/ปรับยอด|โอนย้าย|transfer|เงินทดจ่าย|รับคืน/i.test(t)) return null;
+
+  const isInv =
+    (/ลงทุน|invest/i.test(t) ||
+      /ลงทุน|invest|หุ้น|กองทุน|crypto|คริปโต|gold|ทอง/i.test(c) ||
+      /ลงทุน|invest|หุ้น|กองทุน|crypto|คริปโต|gold|ทอง/i.test(n)) &&
+    !/ถอน|คืน/i.test(t);
+  if (isInv) return 'investment';
+
+  const isSavDeposit =
+    (/ออม|save|saving/i.test(t) ||
+      /ฝากออม|ออมเงิน|เงินออม|เก็บออม|aomsin|ออมสิน/i.test(c) ||
+      /ออมสิน|aomsin|เงินออม/i.test(n)) &&
+    !/ถอน|กู้|คืน|รายจ่าย/i.test(t);
+  if (isSavDeposit || /คืน.*กู้|กู้.*คืน/i.test(t)) return 'savings';
+
+  if (/รายรับ|income/i.test(t) && !/รับคืน|คืน/i.test(t)) return 'income';
+  if (/รายจ่าย|expense/i.test(t)) return 'expense';
+  return null;
+}
+
+/**
+ * Build chronological daily cashflow series across Income, Expense, Savings, and Investment,
+ * plus cumulative expense burn and cumulative net cashflow.
+ */
+export function computeDailyCashflowSeries(cycleTransactions) {
+  const byDate = new Map();
+
+  for (const tx of cycleTransactions || []) {
+    const day = String(tx.dateOnly || tx.date || '').slice(0, 10);
+    if (!day || day.length < 10) continue;
+    const pillar = classifyCashflowPillar(tx);
+    if (!pillar) continue;
+
+    if (!byDate.has(day)) {
+      byDate.set(day, {
+        date: day,
+        income: 0,
+        expense: 0,
+        savings: 0,
+        investment: 0,
+        txCount: 0,
+      });
+    }
+    const bucket = byDate.get(day);
+    bucket[pillar] = round2(bucket[pillar] + (Number(tx.amount) || 0));
+    bucket.txCount += 1;
+  }
+
+  const dates = [...byDate.keys()].sort();
+  let cumExpense = 0;
+  let cumNet = 0;
+
+  return dates.map((d) => {
+    const b = byDate.get(d);
+    const netDay = round2(b.income - b.expense - b.savings - b.investment);
+    cumExpense = round2(cumExpense + b.expense);
+    cumNet = round2(cumNet + (b.income - b.expense));
+    return {
+      ...b,
+      netDay,
+      cumulativeExpense: cumExpense,
+      cumulativeNet: cumNet,
+    };
+  });
+}
+
+/**
+ * Analyze spending by day of week (Monday..Sunday) and compare Weekday vs. Weekend averages.
+ */
+export function computeDayOfWeekPattern(expenseRows) {
+  const labels = ['จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.', 'อา.'];
+  // Map JS getDay() (0=Sun..6=Sat) -> index (0=Mon..6=Sun)
+  const buckets = labels.map((label) => ({
+    label,
+    total: 0,
+    count: 0,
+    uniqueDates: new Set(),
+  }));
+
+  for (const tx of expenseRows || []) {
+    const dt = tx.dateObj || parseCleanDateTime(tx.date);
+    if (!dt) continue;
+    const jsDay = dt.getDay();
+    const idx = jsDay === 0 ? 6 : jsDay - 1;
+    const b = buckets[idx];
+    b.total = round2(b.total + (Number(tx.amount) || 0));
+    b.count += 1;
+    b.uniqueDates.add(String(tx.dateOnly || tx.date).slice(0, 10));
+  }
+
+  let weekdaySum = 0;
+  let weekdayDays = 0;
+  let weekendSum = 0;
+  let weekendDays = 0;
+
+  const days = buckets.map((b, idx) => {
+    const activeDays = b.uniqueDates.size;
+    const avgPerActiveDay = activeDays > 0 ? round2(b.total / activeDays) : 0;
+    if (idx < 5) {
+      weekdaySum += b.total;
+      weekdayDays += activeDays;
+    } else {
+      weekendSum += b.total;
+      weekendDays += activeDays;
+    }
+    return {
+      label: b.label,
+      total: b.total,
+      count: b.count,
+      activeDays,
+      avgPerActiveDay,
+      isWeekend: idx >= 5,
+    };
+  });
+
+  const weekdayAvg = weekdayDays > 0 ? round2(weekdaySum / weekdayDays) : 0;
+  const weekendAvg = weekendDays > 0 ? round2(weekendSum / weekendDays) : 0;
+  const peakDay = [...days].sort((a, b) => b.total - a.total)[0] || days[0];
+
+  return {
+    days,
+    weekdayTotal: round2(weekdaySum),
+    weekendTotal: round2(weekendSum),
+    weekdayAvg,
+    weekendAvg,
+    peakDay,
+  };
+}
+
+/**
+ * Compute deep spending insights:
+ *   - Financial Health Ratios (Savings Rate, Investment Rate, Expense Ratio)
+ *   - Daily Burn Rate, End-of-Month Projection, and No-Spend Days
+ *   - Top 5 Largest Expenses
+ *   - Top 6 Most Frequent Spending Habits (small repeated leaks vs big purchases)
+ *   - Daily Expense Heatmap points
+ */
+export function computeSpendingInsights(cycleTransactions, metrics) {
+  const income = Number(metrics?.income) || 0;
+  const expenses = Number(metrics?.expenses) || 0;
+  const savings = Number(metrics?.savingsFlow) || 0;
+  const investments = Number(metrics?.investments) || 0;
+  const expenseRows = metrics?.expenseRows || [];
+
+  const savingsRate = income > 0 ? round2((Math.max(0, savings) / income) * 100) : 0;
+  const investmentRate = income > 0 ? round2((investments / income) * 100) : 0;
+  const expenseRate = income > 0 ? round2((expenses / income) * 100) : 0;
+  const wealthRate = round2(savingsRate + investmentRate);
+
+  // Span days across all cycle transactions
+  const allDates = (cycleTransactions || [])
+    .map((tx) => tx.dateObj || parseCleanDateTime(tx.date))
+    .filter(Boolean)
+    .map((d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime());
+
+  let spanDays = 1;
+  if (allDates.length > 0) {
+    const minMs = Math.min(...allDates);
+    const maxMs = Math.max(...allDates);
+    spanDays = Math.max(1, Math.round((maxMs - minMs) / (24 * 3600 * 1000)) + 1);
+  }
+
+  // Daily expense map for heatmap & no-spend days
+  const dailySpendMap = new Map();
+  for (const tx of expenseRows) {
+    const d = String(tx.dateOnly || tx.date || '').slice(0, 10);
+    if (!d) continue;
+    dailySpendMap.set(d, round2((dailySpendMap.get(d) || 0) + (Number(tx.amount) || 0)));
+  }
+
+  const spendDaysCount = dailySpendMap.size;
+  const noSpendDays = Math.max(0, spanDays - spendDaysCount);
+  const dailyBurnRate = round2(expenses / spanDays);
+  const projectedMonthlySpend = round2(dailyBurnRate * 30);
+
+  // Top 5 largest expenses
+  const topExpenses = [...expenseRows]
+    .sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0))
+    .slice(0, 5)
+    .map((tx) => ({
+      date: String(tx.date || '').slice(0, 10),
+      category: tx.category,
+      mainCat: tx.mainCat,
+      subCat: tx.subCat,
+      note: tx.note || tx.subCat || tx.mainCat,
+      amount: round2(tx.amount),
+      wallet: tx.wallet,
+    }));
+
+  // Most frequent spending habits (grouped by note if present, else subCat)
+  const habitMap = new Map();
+  for (const tx of expenseRows) {
+    const label = (tx.note || '').trim() || `${tx.mainCat}: ${tx.subCat}`;
+    const prev = habitMap.get(label) || {
+      label,
+      category: tx.mainCat,
+      count: 0,
+      total: 0,
+    };
+    prev.count += 1;
+    prev.total = round2(prev.total + (Number(tx.amount) || 0));
+    habitMap.set(label, prev);
+  }
+
+  const topHabits = [...habitMap.values()]
+    .map((h) => ({ ...h, avg: round2(h.total / h.count) }))
+    .sort((a, b) => b.count - a.count || b.total - a.total)
+    .slice(0, 6);
+
+  const heatmapDays = [...dailySpendMap.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([date, amount]) => ({ date, amount }));
+  const maxDailySpend = heatmapDays.reduce((m, d) => Math.max(m, d.amount), 0);
+
+  return {
+    savingsRate,
+    investmentRate,
+    expenseRate,
+    wealthRate,
+    spanDays,
+    spendDaysCount,
+    noSpendDays,
+    dailyBurnRate,
+    projectedMonthlySpend,
+    topExpenses,
+    topHabits,
+    heatmapDays,
+    maxDailySpend,
+  };
+}
+
+/**
+ * Curated Top 10 Highest-Value Dashboard Charts Catalog.
+ */
+export const DASHBOARD_CHART_CATALOG = [
+  {
+    id: 'daily_cashflow',
+    num: 1,
+    icon: '📊',
+    shortLabel: '1. แท่งรายวัน 4 เสา',
+    title: 'กราฟแท่งกระแสเงินสดรายวัน 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)',
+    purpose: 'ดูจังหวะเงินเข้า-ออกรายวัน และเช็กวินัยว่าเรา "ออม/ลงทุนทันทีที่เงินเข้า" หรือไม่',
+    essential: true,
+  },
+  {
+    id: 'cumulative_burn',
+    num: 2,
+    icon: '📉',
+    shortLabel: '2. ความเร็วใช้เงินสะสม',
+    title: 'กราฟเส้นความเร็วเผาเงินสะสม & กระแสเงินสดสุทธิ (Cumulative Burn)',
+    purpose: 'ดูความชันของรายจ่ายสะสมเพื่อเตือนล่วงหน้าก่อนเงินช็อตปลายเดือน',
+    essential: true,
+  },
+  {
+    id: 'budget_tracker',
+    num: 3,
+    icon: '🛡️',
+    shortLabel: '3. งบประมาณรายหมวด',
+    title: 'แถบติดตามเพดานงบประมาณรายหมวด (Smart Budget Tracker)',
+    purpose: 'ควบคุมหมวดที่ตั้งงบไว้ ไม่ให้บานปลายเกินเพดานต่อรอบบัญชี',
+    essential: true,
+  },
+  {
+    id: 'category_donut',
+    num: 4,
+    icon: '🍩',
+    shortLabel: '4. สัดส่วนหมวดรายจ่าย',
+    title: 'กราฟโดนัท & จัดอันดับสัดส่วนหมวดรายจ่าย (Category Share & Ranking)',
+    purpose: 'ตอบคำถามว่าเงินส่วนใหญ่ในรอบนี้ไหลไปอยู่ที่หมวดหลักหรือหมวดย่อยไหน',
+    essential: true,
+  },
+  {
+    id: 'mom_category',
+    num: 5,
+    icon: '⚖️',
+    shortLabel: '5. เทียบหมวดกับรอบก่อน',
+    title: 'กราฟเทียบรายจ่ายรายหมวด รอบนี้ vs รอบก่อนหน้า (Cycle-over-Cycle Delta)',
+    purpose: 'จับผิดหมวดที่ค่าใช้จ่ายพุ่งขึ้นผิดปกติหรือประหยัดลงเมื่อเทียบกับรอบก่อน',
+    essential: false,
+  },
+  {
+    id: 'dow_pattern',
+    num: 6,
+    icon: '🗓️',
+    shortLabel: '6. พฤติกรรม จ.–อา.',
+    title: 'กราฟพฤติกรรมการจ่ายตามวันในสัปดาห์ (Day-of-Week: จ.–อา.)',
+    purpose: 'เปรียบเทียบนิสัยการใช้เงินวันทำงาน (จ.–ศ.) กับวันหยุดสุดสัปดาห์ (ส.–อา.)',
+    essential: false,
+  },
+  {
+    id: 'spending_heatmap',
+    num: 7,
+    icon: '🔥',
+    shortLabel: '7. Heatmap รายวัน',
+    title: 'แผนที่ความร้อนความเข้มข้นรายจ่ายรายวัน (Spending Intensity Heatmap)',
+    purpose: 'สแกนทั้งรอบในภาพเดียวว่าวันจ่ายหนักกระจุกตัวช่วงต้นเดือน กลางเดือน หรือปลายเดือน',
+    essential: false,
+  },
+  {
+    id: 'habits_and_spikes',
+    num: 8,
+    icon: '🔁',
+    shortLabel: '8. จุกจิกซ้ำบ่อย vs ก้อนใหญ่',
+    title: 'เทียบรายจ่ายก้อนใหญ่ (Top 5 Spikes) vs รายจ่ายจุกจิกซ้ำบ่อย (Latte Factor)',
+    purpose: 'แยกแยะว่าเงินรั่วไหลจาก "ของชิ้นใหญ่ไม่กี่ครั้ง" หรือ "ของชิ้นเล็กที่ซื้อซ้ำทุกวัน"',
+    essential: true,
+  },
+  {
+    id: 'cycle_wealth',
+    num: 9,
+    icon: '📈',
+    shortLabel: '9. ออม & ลงทุนข้ามรอบ',
+    title: 'กราฟเปรียบเทียบเงินออม & เงินลงทุนข้ามรอบบัญชี (Cycle Wealth Trend)',
+    purpose: 'วัดความสม่ำเสมอของการสะสมความมั่งคั่งระยะยาวข้ามแต่ละเดือน',
+    essential: false,
+  },
+  {
+    id: 'deep_drilldown',
+    num: 10,
+    icon: '🗺️',
+    shortLabel: '10. Treemap & กรองช่วงเวลา',
+    title: 'แผนผัง Treemap เจาะลึกถึงบิล & กราฟแท่งกรองตามช่วงเวลา (Deep Explorer)',
+    purpose: 'ซูมดูโครงสร้างตั้งแต่หมวดหลักลงไปถึงโน้ตบิล หรือกรองแนวโน้มรายสัปดาห์/เดือน/ปี',
+    essential: false,
+  },
+];
+
+/**
+ * Compare main-category expenses of the selected cycle against the immediately preceding cycle.
+ */
+export function computeCategoryDeltaVsPrevCycle(transactions, cycles, selectedCycle) {
+  if (!selectedCycle || selectedCycle.id === 'ALL_TIME' || !Array.isArray(cycles) || cycles.length < 2) {
+    return {
+      hasPrevCycle: false,
+      prevCycleName: null,
+      currentTotal: 0,
+      prevTotal: 0,
+      totalDelta: 0,
+      totalDeltaPct: 0,
+      categories: [],
+    };
+  }
+
+  const idx = cycles.findIndex((c) => c.id === selectedCycle.id || c.name === selectedCycle.name);
+  if (idx <= 0) {
+    return {
+      hasPrevCycle: false,
+      prevCycleName: null,
+      currentTotal: 0,
+      prevTotal: 0,
+      totalDelta: 0,
+      totalDeltaPct: 0,
+      categories: [],
+    };
+  }
+
+  const prevCycle = cycles[idx - 1];
+  const currFiltered = filterTransactionsByCycle(transactions, selectedCycle).cycleTransactions;
+  const prevFiltered = filterTransactionsByCycle(transactions, prevCycle).cycleTransactions;
+
+  const currMetrics = computeDashboardMetrics(currFiltered);
+  const prevMetrics = computeDashboardMetrics(prevFiltered);
+
+  const currMap = new Map();
+  const prevMap = new Map();
+  const allCats = new Set();
+
+  for (const tx of currMetrics.expenseRows) {
+    allCats.add(tx.mainCat);
+    currMap.set(tx.mainCat, round2((currMap.get(tx.mainCat) || 0) + (Number(tx.amount) || 0)));
+  }
+  for (const tx of prevMetrics.expenseRows) {
+    allCats.add(tx.mainCat);
+    prevMap.set(tx.mainCat, round2((prevMap.get(tx.mainCat) || 0) + (Number(tx.amount) || 0)));
+  }
+
+  const categories = [...allCats]
+    .map((mainCat) => {
+      const current = currMap.get(mainCat) || 0;
+      const previous = prevMap.get(mainCat) || 0;
+      const delta = round2(current - previous);
+      const deltaPct = previous > 0 ? round2((delta / previous) * 100) : current > 0 ? 100 : 0;
+      return { mainCat, current, previous, delta, deltaPct };
+    })
+    .sort((a, b) => Math.max(b.current, b.previous) - Math.max(a.current, a.previous));
+
+  const currentTotal = currMetrics.expenses;
+  const prevTotal = prevMetrics.expenses;
+  const totalDelta = round2(currentTotal - prevTotal);
+  const totalDeltaPct = prevTotal > 0 ? round2((totalDelta / prevTotal) * 100) : 0;
+
+  return {
+    hasPrevCycle: true,
+    prevCycleName: prevCycle.name,
+    currentTotal,
+    prevTotal,
+    totalDelta,
+    totalDeltaPct,
+    categories,
+  };
+}
+
+/**
+ * Smart Spending Trend Advisor:
+ * Analyzes live spending patterns + timing in the cycle and returns:
+ * - Executive Thai commentary for the current moment
+ * - Prioritized chart recommendations explaining WHICH chart to look at and WHY
+ * - Per-chart inline commentary banners (`chartComments`)
+ */
+export function analyzeSpendingTrendsAndRecommendations({
+  selectedCycle,
+  metrics,
+  insights,
+  dowPattern,
+  budgetCards = [],
+  categoryDelta = null,
+  dailyCashflow = [],
+}) {
+  const income = Number(metrics?.income) || 0;
+  const expenses = Number(metrics?.expenses) || 0;
+  const expenseRows = metrics?.expenseRows || [];
+  const spanDays = Number(insights?.spanDays) || 1;
+
+  // 1. Determine time-of-cycle context
+  let stageKey = 'mid';
+  let timingBadge = `🕒 ข้อมูลช่วง ${spanDays} วันในรอบนี้`;
+  let timingAdvice =
+    'ช่วงกลางรอบเหมาะกับการเช็กความเร็วการใช้เงิน (กราฟ #2) และงบรายหมวด (#3) เพื่อปรับจังหวะก่อนถึงปลายเดือน';
+
+  if (!selectedCycle || selectedCycle.id === 'ALL_TIME') {
+    stageKey = 'all_time';
+    timingBadge = `🌟 มุมมองภาพรวมสะสมทั้งหมด (${spanDays} วัน)`;
+    timingAdvice =
+      'เมื่อดูภาพรวมระยะยาว แนะนำให้โฟกัสแนวโน้มการออม/ลงทุนข้ามรอบ (กราฟ #9), สัดส่วนหมวดใหญ่ (#4) และการกรองรายเดือน (#10)';
+  } else if (selectedCycle.status === 'CLOSED') {
+    stageKey = 'closed';
+    timingBadge = `📅 สรุปรอบบัญชีที่ปิดแล้ว (${selectedCycle.name})`;
+    timingAdvice =
+      'รอบที่จบแล้วเหมาะกับการทบทวนว่าหมวดไหนบานกว่ารอบก่อน (#5) และเงินหายไปกับก้อนใหญ่หรือรายจ่ายซ้ำบ่อย (#8)';
+  } else if (spanDays <= 10) {
+    stageKey = 'early';
+    timingBadge = `🌱 ช่วงต้นรอบบัญชี (ผ่านมา ${spanDays} วัน)`;
+    timingAdvice =
+      'ช่วงต้นรอบควรเช็ก 2 เรื่องหลัก: แบ่งออม/ลงทุนทันทีที่เงินเข้าหรือยัง (กราฟ #1) และออกตัวใช้เงินแรงเกินไปไหม (กราฟ #2)';
+  } else if (spanDays >= 21) {
+    stageKey = 'late';
+    timingBadge = `🏁 ช่วงโค้งสุดท้ายของรอบ (${spanDays} วัน)`;
+    timingAdvice =
+      'ช่วงปลายรอบควรเฝ้าระวังหมวดที่ใกล้ทะลุงบ (กราฟ #3) และอุดรูรั่วรายจ่ายจุกจิกซ้ำบ่อย (กราฟ #8)';
+  }
+
+  const recommendations = [];
+  const chartComments = {};
+  const recommendedSet = new Set();
+
+  const fmtBaht = (n) =>
+    `฿${Math.round(Number(n) || 0).toLocaleString('en-US')}`;
+
+  // Rule A: Budget Overrun / Warning (#3 Budget Tracker)
+  const overBudgets = budgetCards.filter((b) => b.status === 'over');
+  const warnBudgets = budgetCards.filter((b) => b.status === 'warn');
+  if (overBudgets.length > 0) {
+    const worst = [...overBudgets].sort((a, b) => b.pct - a.pct)[0];
+    const msg = `หมวด "${worst.targetCategory}" ใช้ไปแล้ว ${worst.pct.toFixed(0)}% ของงบ (เกินงบ ${fmtBaht(Math.abs(worst.remaining))})${overBudgets.length > 1 ? ` และมีอีก ${overBudgets.length - 1} หมวดที่เกินงบ` : ''}`;
+    recommendations.push({
+      severity: 'danger',
+      priority: 100,
+      icon: '🚨',
+      title: `งบประมาณทะลุเพดาน ${overBudgets.length} หมวด`,
+      detail: `${msg} — เปิดดูแถบงบประมาณและสัดส่วนหมวดเพื่อชะลอหมวดนี้ทันที`,
+      primaryChartId: 'budget_tracker',
+      chartIds: ['budget_tracker', 'category_donut'],
+    });
+    chartComments.budget_tracker = {
+      tone: 'danger',
+      badge: '🚨 ต้องระวังด่วน',
+      text: `${msg} แนะนำงดรายจ่ายไม่จำเป็นในหมวดนี้จนกว่าจะตัดรอบใหม่`,
+    };
+    recommendedSet.add('budget_tracker');
+    recommendedSet.add('category_donut');
+  } else if (warnBudgets.length > 0) {
+    const topWarn = [...warnBudgets].sort((a, b) => b.pct - a.pct)[0];
+    const msg = `หมวด "${topWarn.targetCategory}" ใช้ไป ${topWarn.pct.toFixed(0)}% แล้ว (เหลือโควตาอีกเพียง ${fmtBaht(topWarn.remaining)})`;
+    recommendations.push({
+      severity: 'warning',
+      priority: 88,
+      icon: '⚠️',
+      title: `มีหมวดใช้จ่ายใกล้เต็มเพดานงบ (${topWarn.pct.toFixed(0)}%)`,
+      detail: `${msg} — ควรเช็กกราฟ #3 เพื่อคุมยอดที่เหลือในรอบนี้`,
+      primaryChartId: 'budget_tracker',
+      chartIds: ['budget_tracker'],
+    });
+    chartComments.budget_tracker = {
+      tone: 'warning',
+      badge: '⚠️ ใกล้เต็มงบ',
+      text: msg,
+    };
+    recommendedSet.add('budget_tracker');
+  } else if (budgetCards.length > 0) {
+    chartComments.budget_tracker = {
+      tone: 'good',
+      badge: '✅ คุมงบได้ดี',
+      text: `ทุกหมวดที่ตั้งงบไว้ (${budgetCards.length} หมวด) ยังอยู่ในเกณฑ์ปลอดภัยต่ำกว่า 80%`,
+    };
+  }
+
+  // Rule B: Burn Velocity & Peak Day Spike (#2 Cumulative Burn & #7 Heatmap)
+  if (expenses > 0) {
+    const projRatio = income > 0 ? (insights.projectedMonthlySpend / income) * 100 : 0;
+    const peakHeat = [...(insights.heatmapDays || [])].sort((a, b) => b.amount - a.amount)[0];
+    const spikeRatio =
+      insights.dailyBurnRate > 0 && peakHeat ? peakHeat.amount / insights.dailyBurnRate : 0;
+
+    if (income > 0 && projRatio >= 80) {
+      const msg = `อัตราเผาเงินเฉลี่ย ${fmtBaht(insights.dailyBurnRate)}/วัน หากใช้ความเร็วนี้ครบ 30 วันจะแตะ ${fmtBaht(insights.projectedMonthlySpend)} (${projRatio.toFixed(0)}% ของรายรับ)`;
+      recommendations.push({
+        severity: projRatio >= 100 ? 'danger' : 'warning',
+        priority: 95,
+        icon: '🔥',
+        title: 'ความเร็วการใช้เงินสูงเสี่ยงชนเพดานรายรับ',
+        detail: `${msg} — ดูความชันกราฟ #2 เพื่อหาจุดที่เส้นพุ่งชันผิดปกติ`,
+        primaryChartId: 'cumulative_burn',
+        chartIds: ['cumulative_burn', 'spending_heatmap'],
+      });
+      chartComments.cumulative_burn = {
+        tone: projRatio >= 100 ? 'danger' : 'warning',
+        badge: '🔥 เผาเงินเร็ว',
+        text: msg,
+      };
+      recommendedSet.add('cumulative_burn');
+      recommendedSet.add('spending_heatmap');
+    } else {
+      chartComments.cumulative_burn = {
+        tone: 'good',
+        badge: '🛡️ ความเร็วปลอดภัย',
+        text: `อัตราใช้จ่ายเฉลี่ย ${fmtBaht(insights.dailyBurnRate)}/วัน (คาดครบ 30 วัน ≈ ${fmtBaht(insights.projectedMonthlySpend)}) กระแสเงินสดสุทธิยังเป็นบวกดีมาก`,
+      };
+    }
+
+    if (peakHeat && spikeRatio >= 2.1) {
+      const heatMsg = `วันที่ ${peakHeat.date} มียอดจ่ายพุ่งถึง ${fmtBaht(peakHeat.amount)} (สูงกว่าค่าเฉลี่ยรายวัน ${spikeRatio.toFixed(1)} เท่า) และมีวันไม่ใช้เงินเลย ${insights.noSpendDays} วัน`;
+      recommendations.push({
+        severity: 'info',
+        priority: 72,
+        icon: '🔥',
+        title: `พบวันจ่ายหนักโดดเด่น (${peakHeat.date.slice(5)}: ${fmtBaht(peakHeat.amount)})`,
+        detail: `${heatMsg} — ดู Heatmap (#7) เพื่อเช็กว่ารายจ่ายกระจุกช่วงไหนของรอบ`,
+        primaryChartId: 'spending_heatmap',
+        chartIds: ['spending_heatmap', 'cumulative_burn'],
+      });
+      chartComments.spending_heatmap = {
+        tone: 'warning',
+        badge: `พีคสุด ${peakHeat.date.slice(5)}`,
+        text: heatMsg,
+      };
+      recommendedSet.add('spending_heatmap');
+    }
+  }
+
+  // Rule C: Cycle-over-Cycle Category Surge (#5 MoM Category Delta)
+  if (categoryDelta?.hasPrevCycle && categoryDelta.categories.length > 0) {
+    const biggestJump = [...categoryDelta.categories]
+      .filter((c) => c.delta > 150)
+      .sort((a, b) => b.delta - a.delta)[0];
+    const biggestDrop = [...categoryDelta.categories]
+      .filter((c) => c.delta < -150)
+      .sort((a, b) => a.delta - b.delta)[0];
+
+    if (biggestJump && (biggestJump.previous === 0 || biggestJump.deltaPct >= 15)) {
+      const jumpText =
+        biggestJump.previous > 0
+          ? `เพิ่มขึ้น +${fmtBaht(biggestJump.delta)} (+${biggestJump.deltaPct.toFixed(0)}%) จากรอบ ${categoryDelta.prevCycleName}`
+          : `เกิดรายจ่ายใหม่ ${fmtBaht(biggestJump.current)} (รอบ ${categoryDelta.prevCycleName} ไม่มีหมวดนี้)`;
+      recommendations.push({
+        severity: 'warning',
+        priority: 84,
+        icon: '⚖️',
+        title: `หมวด "${biggestJump.mainCat}" สูงกว่ารอบก่อนชัดเจน`,
+        detail: `${jumpText} — ดูกราฟ #5 เพื่อเทียบหมวดต่อหมวดกับรอบที่แล้ว`,
+        primaryChartId: 'mom_category',
+        chartIds: ['mom_category'],
+      });
+      chartComments.mom_category = {
+        tone: 'warning',
+        badge: '📈 รายจ่ายขยับขึ้น',
+        text: `หมวด "${biggestJump.mainCat}" ${jumpText}`,
+      };
+      recommendedSet.add('mom_category');
+    } else if (biggestDrop) {
+      chartComments.mom_category = {
+        tone: 'good',
+        badge: '👏 ประหยัดลงจากรอบก่อน',
+        text: `หมวด "${biggestDrop.mainCat}" ลดลง ${fmtBaht(Math.abs(biggestDrop.delta))} (${biggestDrop.deltaPct.toFixed(0)}%) เทียบกับรอบ ${categoryDelta.prevCycleName}`,
+      };
+    }
+  }
+
+  // Rule D: Weekend vs Weekday Lifestyle Pattern (#6 Day-of-Week)
+  if (dowPattern && expenses > 0) {
+    const wknd = dowPattern.weekendAvg || 0;
+    const wkdy = dowPattern.weekdayAvg || 0;
+    if (wknd > 0 && wkdy > 0 && wknd >= wkdy * 1.35) {
+      const ratio = (wknd / wkdy).toFixed(1);
+      const msg = `วันเสาร์-อาทิตย์ใช้เงินเฉลี่ย ${fmtBaht(wknd)}/วัน สูงกว่าวันธรรมดา (${fmtBaht(wkdy)}/วัน) ถึง ${ratio} เท่า โดยพีคสุดคือวัน${dowPattern.peakDay.label}`;
+      recommendations.push({
+        severity: 'info',
+        priority: 78,
+        icon: '🗓️',
+        title: `แนวโน้ม "สายเปย์วันหยุด" (สูงกว่าวันทำงาน ${ratio} เท่า)`,
+        detail: `${msg} — เปิดดูกราฟ #6 เพื่อวางงบวันหยุดสุดสัปดาห์ให้รัดกุมขึ้น`,
+        primaryChartId: 'dow_pattern',
+        chartIds: ['dow_pattern'],
+      });
+      chartComments.dow_pattern = {
+        tone: 'warning',
+        badge: `สุดสัปดาห์ x${ratio}`,
+        text: msg,
+      };
+      recommendedSet.add('dow_pattern');
+    } else if (wkdy > 0 && (wknd === 0 || wkdy >= wknd * 1.3)) {
+      const msg = `รายจ่ายหนักไปที่วันทำงาน จ.–ศ. (เฉลี่ย ${fmtBaht(wkdy)}/วัน พีคสุดวัน${dowPattern.peakDay.label}) มักเกิดจากค่าเดินทาง อาหาร หรือของใช้ระหว่างสัปดาห์`;
+      chartComments.dow_pattern = {
+        tone: 'info',
+        badge: `หนักวัน${dowPattern.peakDay.label}`,
+        text: msg,
+      };
+    }
+  }
+
+  // Rule E: Frequent Small Habits (Latte Factor) vs Big-Ticket Spikes (#8 Habits & Spikes)
+  const topHabit = insights?.topHabits?.[0];
+  const topSpike = insights?.topExpenses?.[0];
+  if (expenses > 0 && (topHabit || topSpike)) {
+    const habitRepeated = topHabit && topHabit.count >= 3;
+    const spikeShare = topSpike ? round2((topSpike.amount / expenses) * 100) : 0;
+
+    if (habitRepeated) {
+      const habitShare = round2((topHabit.total / expenses) * 100);
+      const msg = `"${topHabit.label}" เกิดซ้ำ ${topHabit.count} ครั้ง (เฉลี่ย ${fmtBaht(topHabit.avg)}/ครั้ง) รวมเป็น ${fmtBaht(topHabit.total)} (${habitShare}% ของรายจ่ายทั้งรอบ)`;
+      recommendations.push({
+        severity: 'info',
+        priority: 80,
+        icon: '☕',
+        title: `พบรายจ่ายจุกจิกซ้ำบ่อย "${topHabit.label}" (${topHabit.count} ครั้ง)`,
+        detail: `${msg} — ดูตารางเทียบ #8 เพื่อเช็กว่ารูรั่วเล็กๆ รวมกันแซงของชิ้นใหญ่หรือยัง`,
+        primaryChartId: 'habits_and_spikes',
+        chartIds: ['habits_and_spikes'],
+      });
+      chartComments.habits_and_spikes = {
+        tone: 'info',
+        badge: `ซ้ำสูงสุด ${topHabit.count} ครั้ง`,
+        text: `${msg}${topSpike ? ` ส่วนรายการเดี่ยวก้อนใหญ่สุดคือ "${topSpike.note}" (${fmtBaht(topSpike.amount)})` : ''}`,
+      };
+      recommendedSet.add('habits_and_spikes');
+    } else if (topSpike && spikeShare >= 30) {
+      const msg = `รายการเดียว "${topSpike.note}" (${fmtBaht(topSpike.amount)}) คิดเป็นถึง ${spikeShare}% ของรายจ่ายทั้งรอบ แสดงว่ารายจ่ายรอบนี้หนักเพราะของชิ้นใหญ่ ไม่ใช่รายจ่ายจุกจิก`;
+      recommendations.push({
+        severity: 'info',
+        priority: 76,
+        icon: '💎',
+        title: `รายจ่ายกระจุกที่รายการใหญ่ "${topSpike.note}" (${spikeShare}%)`,
+        detail: `${msg} — ดู #8 และแผนผัง Treemap (#10) เพื่อเจาะรายละเอียดบิล`,
+        primaryChartId: 'habits_and_spikes',
+        chartIds: ['habits_and_spikes', 'deep_drilldown'],
+      });
+      chartComments.habits_and_spikes = {
+        tone: 'warning',
+        badge: `ก้อนใหญ่ ${spikeShare}%`,
+        text: msg,
+      };
+      recommendedSet.add('habits_and_spikes');
+      recommendedSet.add('deep_drilldown');
+    }
+  }
+
+  // Rule F: Dominant Category Concentration (#4 Category Donut & #10 Deep Drilldown)
+  if (expenseRows.length > 0 && expenses > 0) {
+    const catTotals = new Map();
+    for (const tx of expenseRows) {
+      catTotals.set(tx.mainCat, round2((catTotals.get(tx.mainCat) || 0) + tx.amount));
+    }
+    const [topCatName, topCatVal] = [...catTotals.entries()].sort((a, b) => b[1] - a[1])[0] || [];
+    if (topCatName) {
+      const share = round2((topCatVal / expenses) * 100);
+      chartComments.category_donut = {
+        tone: share >= 50 ? 'warning' : 'info',
+        badge: `อันดับ 1: ${share}%`,
+        text: `หมวด "${topCatName}" กินสัดส่วนสูงสุด ${fmtBaht(topCatVal)} (${share}% ของรายจ่ายทั้งหมด) ลองสลับปุ่ม "หมวดหมู่ย่อย" เพื่อดูไส้ใน`,
+      };
+      if (share >= 45) {
+        recommendedSet.add('category_donut');
+        chartComments.deep_drilldown = {
+          tone: 'info',
+          badge: `ซูมหมวด ${topCatName}`,
+          text: `เนื่องจากหมวด "${topCatName}" มีสัดส่วนสูงถึง ${share}% ลองใช้ตัวกรอง Treemap ด้านล่างเลือกเฉพาะหมวดนี้เพื่อดูว่าบิลไหนหนักสุด`,
+        };
+        if (share >= 55) recommendedSet.add('deep_drilldown');
+      }
+    }
+  }
+
+  // Rule G: Wealth Building Rate & Pay-Yourself-First Check (#1 Daily Cashflow & #9 Cycle Wealth)
+  if (income > 0) {
+    const firstIncomeDay = dailyCashflow.find((d) => d.income > 0);
+    const savedEarly = dailyCashflow
+      .slice(0, 3)
+      .some((d) => d.savings > 0 || d.investment > 0);
+
+    if (insights.wealthRate < 20) {
+      const gap = round2(income * 0.2 - (Math.max(0, metrics.savingsFlow) + metrics.investments));
+      const msg = `ตอนนี้อัตราออม+ลงทุนอยู่ที่ ${insights.wealthRate.toFixed(1)}% ของรายรับ (ต่ำกว่าเกณฑ์แนะนำ 20% อยู่ประมาณ ${fmtBaht(Math.max(0, gap))})`;
+      recommendations.push({
+        severity: 'warning',
+        priority: 86,
+        icon: '🐷',
+        title: `สัดส่วนออม+ลงทุนยังต่ำกว่าเป้า 20% (ปัจจุบัน ${insights.wealthRate.toFixed(1)}%)`,
+        detail: `${msg} — เช็กกราฟ #1 และ #9 เพื่อจัดสรรเงินออม/ลงทุนเพิ่มก่อนใช้จ่าย`,
+        primaryChartId: 'daily_cashflow',
+        chartIds: ['daily_cashflow', 'cycle_wealth'],
+      });
+      chartComments.daily_cashflow = {
+        tone: 'warning',
+        badge: `ออม+ลงทุน ${insights.wealthRate.toFixed(1)}%`,
+        text: `${msg} ทริก: กดซ่อนแท่ง "รายรับ" ใน Legend ด้านล่างเพื่อซูมดูรายจ่ายรายวันชัดขึ้น`,
+      };
+      chartComments.cycle_wealth = {
+        tone: 'warning',
+        badge: 'ต่ำกว่าเกณฑ์ 20%',
+        text: `รอบนี้สะสมความมั่งคั่งได้ ${insights.wealthRate.toFixed(1)}% ลองเทียบกับรอบก่อนๆ ด้านล่างว่าลดลงเพราะรายจ่ายหมวดไหน`,
+      };
+      recommendedSet.add('daily_cashflow');
+      recommendedSet.add('cycle_wealth');
+    } else {
+      const praise =
+        firstIncomeDay && savedEarly
+          ? `ยอดเยี่ยม! คุณแบ่งเงินออม/ลงทุนตั้งแต่วันแรกๆ ที่เงินเข้า ("ออมก่อนใช้") รวม ${insights.wealthRate.toFixed(1)}% ของรายรับ`
+          : `สุขภาพการเงินแข็งแรง! สัดส่วนออม+ลงทุนรวม ${insights.wealthRate.toFixed(1)}% สูงกว่าเกณฑ์มาตรฐาน 20%`;
+      recommendations.push({
+        severity: 'good',
+        priority: 65,
+        icon: '💪',
+        title: `วินัยดีมาก! ออม+ลงทุนแตะ ${insights.wealthRate.toFixed(1)}% ของรายรับ`,
+        detail: `${praise} — ดูจังหวะเงินเข้า-ออกในกราฟ #1 และพัฒนาการข้ามรอบในกราฟ #9`,
+        primaryChartId: 'daily_cashflow',
+        chartIds: ['daily_cashflow', 'cycle_wealth'],
+      });
+      chartComments.daily_cashflow = {
+        tone: 'good',
+        badge: '✅ ออมก่อนใช้',
+        text: `${praise} (ทริก: คลิกชื่อ "รายรับ" ที่แถบสีด้านล่างกราฟเพื่อซ่อนแท่งเงินเดือน จะเห็นสเกลรายจ่ายรายวันชัดเจนขึ้น)`,
+      };
+      chartComments.cycle_wealth = {
+        tone: 'good',
+        badge: `สะสม ${insights.wealthRate.toFixed(1)}%`,
+        text: 'รักษามาตรฐานการออมและการลงทุนต่อเนื่องข้ามรอบได้ดีเยี่ยม',
+      };
+      recommendedSet.add('daily_cashflow');
+    }
+  }
+
+  // Always ensure core baseline charts are included if fewer than 4 were triggered
+  for (const fallbackId of ['daily_cashflow', 'cumulative_burn', 'category_donut', 'habits_and_spikes']) {
+    if (recommendedSet.size >= 5) break;
+    recommendedSet.add(fallbackId);
+  }
+  if (stageKey === 'all_time') {
+    recommendedSet.add('cycle_wealth');
+    recommendedSet.add('deep_drilldown');
+  }
+
+  recommendations.sort((a, b) => b.priority - a.priority);
+
+  // Build overall headline
+  let headline = 'ยังไม่มีข้อมูลธุรกรรมเพียงพอในรอบนี้ เริ่มบันทึกรายการเพื่อให้ระบบวิเคราะห์แนวโน้มอัตโนมัติ';
+  if (expenses > 0 || income > 0) {
+    if (overBudgets.length > 0) {
+      headline = `ตรวจพบงบทะลุเพดาน ${overBudgets.length} หมวด แนะนำเปิดดูกราฟ #3 และ #4 เพื่อเบรกรายจ่ายหมวดหลักทันที`;
+    } else if (income > 0 && insights.projectedMonthlySpend > income * 0.85) {
+      headline = `ความเร็วการใช้เงินค่อนข้างแรง (${fmtBaht(insights.dailyBurnRate)}/วัน) แนะนำดูกราฟ #2 และ #7 เพื่อคุมจังหวะก่อนปลายรอบ`;
+    } else if (insights.wealthRate >= 20) {
+      headline = `ภาพรวมสุขภาพการเงินแข็งแรง (ออม+ลงทุน ${insights.wealthRate.toFixed(1)}%) แนะนำเช็กกราฟ #6 และ #8 เพื่อเก็บรายละเอียดรายจ่ายจุกจิก`;
+    } else {
+      headline = `การใช้จ่ายอยู่ในเกณฑ์ควบคุมได้ แต่สัดส่วนออม+ลงทุนยังเพิ่มได้อีก แนะนำดูกราฟ #1, #4 และ #8`;
+    }
+  }
+
+  return {
+    stageKey,
+    timingBadge,
+    timingAdvice,
+    headline,
+    recommendations: recommendations.slice(0, 5),
+    recommendedChartIds: DASHBOARD_CHART_CATALOG.map((c) => c.id).filter((id) =>
+      recommendedSet.has(id)
+    ),
+    chartComments,
+  };
+}
+
+

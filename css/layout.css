@@ -378,6 +378,20 @@ body.layout-mobile .mobile-nav {
   border-right: 1px solid var(--border-subtle);
 }
 
+body.layout-mobile .wallet-strip {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+body.layout-mobile .wallet-card {
+  padding: 12px;
+}
+
+body.layout-mobile .wallet-card-amount,
+body.layout-mobile .metric-value {
+  font-size: 16px;
+}
+
 body.layout-mobile .grid-2,
 body.layout-mobile .grid-3,
 body.layout-mobile .grid-4,

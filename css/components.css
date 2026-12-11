@@ -63,6 +63,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
   transition: transform var(--transition-fast), box-shadow var(--transition-fast);
 }
 
@@ -78,6 +80,13 @@
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text-secondary);
+  min-width: 0;
+}
+
+.wallet-card-label span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .wallet-dot {
@@ -88,11 +97,12 @@
 }
 
 .wallet-card-amount {
-  font-size: 21px;
+  font-size: clamp(16px, 2.2vw, 21px);
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-primary);
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .wallet-card-net {
@@ -115,6 +125,8 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .metric-label {
@@ -128,10 +140,11 @@
 }
 
 .metric-value {
-  font-size: 23px;
+  font-size: clamp(17px, 2.3vw, 23px);
   font-weight: 800;
   letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 
 .metric-foot {
@@ -912,3 +925,148 @@ body.layout-mobile .toast-container {
   color: var(--accent-primary);
   border-color: rgba(13, 148, 136, 0.25);
 }
+
+/* Dashboard Smart Advisor & 10-Chart Selector */
+.advisor-panel {
+  border: 1px solid rgba(13, 148, 136, 0.35);
+  background: var(--bg-surface);
+  background-image: linear-gradient(135deg, var(--accent-primary-soft) 0%, transparent 60%);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.advisor-rec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(265px, 1fr));
+  gap: 10px;
+}
+
+.advisor-rec-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-left: 4px solid var(--accent-primary);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.advisor-rec-card.tone-danger {
+  border-left-color: var(--color-danger);
+}
+
+.advisor-rec-card.tone-warning {
+  border-left-color: var(--color-warning);
+}
+
+.advisor-rec-card.tone-good {
+  border-left-color: var(--color-income);
+}
+
+.chart-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.chart-toggle-chip {
+  appearance: none;
+  text-align: left;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  transition: all var(--transition-fast);
+  min-width: 0;
+}
+
+.chart-toggle-chip:hover {
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+}
+
+.chart-toggle-chip.active {
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-xs);
+}
+
+.chart-toggle-chip .chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-rec-dot {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-soft);
+  color: var(--color-warning);
+  flex-shrink: 0;
+}
+
+.chart-inline-comment {
+  padding: 10px 13px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-subtle);
+  border-left: 3px solid var(--accent-primary);
+  font-size: 12.8px;
+  color: var(--text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-inline-comment.tone-danger {
+  background: var(--color-danger-soft);
+  border-left-color: var(--color-danger);
+  color: var(--text-primary);
+}
+
+.chart-inline-comment.tone-warning {
+  background: var(--color-warning-soft);
+  border-left-color: var(--color-warning);
+  color: var(--text-primary);
+}
+
+.chart-inline-comment.tone-good {
+  background: var(--color-income-soft);
+  border-left-color: var(--color-income);
+  color: var(--text-primary);
+}
+
+@keyframes pulseHighlight {
+  0% {
+    box-shadow: 0 0 0 0 rgba(13, 148, 136, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(13, 148, 136, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(13, 148, 136, 0);
+  }
+}
+
+.chart-card-flash {
+  animation: pulseHighlight 1.2s ease-out 2;
+  border-color: var(--accent-primary) !important;
+}
+

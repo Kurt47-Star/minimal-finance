@@ -6,6 +6,7 @@
 
 import { sheetsClient, SHEET_HEADERS } from '../api/sheetsClient.js';
 import {
+  DASHBOARD_CHART_CATALOG,
   DEFAULT_WALLETS,
   GENERAL_SAVINGS_SLOT,
   PRIORITY_LEVELS,
@@ -25,10 +26,16 @@ const PREF_KEYS = {
   layout: 'mfp_layout_mode',
   sort: 'mfp_cat_sort',
   tab: 'mfp_active_tab',
+  dashPreset: 'mfp_dash_preset',
+  dashCharts: 'mfp_dash_charts',
+  quickNotes: 'mfp_learned_quick_notes',
 };
 
 const VALID_TABS = ['transaction', 'dashboard', 'receivables', 'goals', 'loans', 'settings'];
 const VALID_SORTS = ['alpha', 'recent', 'frequent'];
+const VALID_DASH_PRESETS = ['recommended', 'essential', 'all', 'custom'];
+const ALL_CHART_IDS = DASHBOARD_CHART_CATALOG.map((c) => c.id);
+const ESSENTIAL_CHART_IDS = DASHBOARD_CHART_CATALOG.filter((c) => c.essential).map((c) => c.id);
 
 function readUrlParam(name) {
   try {
@@ -143,6 +150,35 @@ function resolveInitialLayout() {
   return readStorage(PREF_KEYS.layout, 'desktop');
 }
 
+function resolveInitialDashPreset() {
+  const raw = readStorage(PREF_KEYS.dashPreset, 'recommended');
+  return VALID_DASH_PRESETS.includes(raw) ? raw : 'recommended';
+}
+
+function resolveInitialDashCharts() {
+  try {
+    const raw = localStorage.getItem(PREF_KEYS.dashCharts);
+    if (!raw) return [...ESSENTIAL_CHART_IDS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...ESSENTIAL_CHART_IDS];
+    const valid = parsed.filter((id) => ALL_CHART_IDS.includes(id));
+    return valid.length > 0 ? valid : [...ESSENTIAL_CHART_IDS];
+  } catch {
+    return [...ESSENTIAL_CHART_IDS];
+  }
+}
+
+function resolveInitialQuickNotes() {
+  try {
+    const raw = localStorage.getItem(PREF_KEYS.quickNotes);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 class AppStore {
   constructor() {
     this.listeners = new Set();
@@ -159,6 +195,9 @@ class AppStore {
       layoutMode: resolveInitialLayout(),
       themePref: readStorage(PREF_KEYS.theme, 'system'),
       selectedCycleId: null, // defaults to active/latest cycle after load
+      dashPreset: resolveInitialDashPreset(), // 'recommended' | 'essential' | 'all' | 'custom'
+      dashCustomCharts: resolveInitialDashCharts(),
+      learnedQuickNotes: resolveInitialQuickNotes(),
 
       // Raw + normalized sheets
       rawMainRows: [],
@@ -264,6 +303,45 @@ class AppStore {
     this.setState({ selectedCycleId: cycleId });
   }
 
+  setDashboardPreset(preset, recommendedIds = []) {
+    if (!VALID_DASH_PRESETS.includes(preset)) return;
+    let nextCustom = this.state.dashCustomCharts;
+    if (preset === 'all') nextCustom = [...ALL_CHART_IDS];
+    else if (preset === 'essential') nextCustom = [...ESSENTIAL_CHART_IDS];
+    else if (preset === 'recommended' && recommendedIds.length > 0) {
+      nextCustom = [...recommendedIds];
+    }
+    writeStorage(PREF_KEYS.dashPreset, preset);
+    writeStorage(PREF_KEYS.dashCharts, JSON.stringify(nextCustom));
+    this.setState({ dashPreset: preset, dashCustomCharts: nextCustom });
+  }
+
+  toggleDashboardChart(chartId, currentActiveIds) {
+    if (!ALL_CHART_IDS.includes(chartId)) return;
+    const base = Array.isArray(currentActiveIds) ? [...currentActiveIds] : [...this.state.dashCustomCharts];
+    const exists = base.includes(chartId);
+    let next;
+    if (exists) {
+      if (base.length <= 1) return; // keep at least 1 chart visible
+      next = base.filter((id) => id !== chartId);
+    } else {
+      next = ALL_CHART_IDS.filter((id) => base.includes(id) || id === chartId);
+    }
+    writeStorage(PREF_KEYS.dashPreset, 'custom');
+    writeStorage(PREF_KEYS.dashCharts, JSON.stringify(next));
+    this.setState({ dashPreset: 'custom', dashCustomCharts: next });
+  }
+
+  ensureDashboardChartVisible(chartId, currentActiveIds) {
+    if (!ALL_CHART_IDS.includes(chartId)) return;
+    const base = Array.isArray(currentActiveIds) ? [...currentActiveIds] : [...this.state.dashCustomCharts];
+    if (base.includes(chartId)) return;
+    const next = ALL_CHART_IDS.filter((id) => base.includes(id) || id === chartId);
+    writeStorage(PREF_KEYS.dashPreset, 'custom');
+    writeStorage(PREF_KEYS.dashCharts, JSON.stringify(next));
+    this.setState({ dashPreset: 'custom', dashCustomCharts: next });
+  }
+
   // --- Data Hydration ---
   async syncAll({ forceRefresh = false } = {}) {
     this.setState({ syncing: true, loading: !this.state.lastSyncedAt, error: null });
@@ -343,9 +421,42 @@ class AppStore {
     await sheetsClient.updateCell('goals', goal.sheetRow, 4, nextSaved);
   }
 
+  // --- Helper: Auto-learn Quick Notes into localStorage ---
+  recordQuickNote(categoryOrMain, subCatOrNull, rawNote) {
+    const note = String(rawNote || '').trim();
+    if (!note || note === 'บันทึกด่วน' || note === 'บันทึกด่วน (Quick Action)') return;
+
+    let mainCat = String(categoryOrMain || 'ทั่วไป').trim();
+    let subCat = subCatOrNull ? String(subCatOrNull).trim() : 'ทั่วไป';
+    if (!subCatOrNull && mainCat.includes(':')) {
+      const idx = mainCat.indexOf(':');
+      subCat = mainCat.slice(idx + 1).trim() || 'ทั่วไป';
+      mainCat = mainCat.slice(0, idx).trim() || 'ทั่วไป';
+    }
+
+    const list = [...(this.state.learnedQuickNotes || [])];
+    const nowMs = Date.now();
+    const existingIdx = list.findIndex(
+      (item) => item.mainCat === mainCat && item.subCat === subCat && item.note === note
+    );
+    if (existingIdx >= 0) {
+      list[existingIdx] = {
+        ...list[existingIdx],
+        count: (Number(list[existingIdx].count) || 1) + 1,
+        lastUsedMs: nowMs,
+      };
+    } else {
+      list.unshift({ mainCat, subCat, note, count: 1, lastUsedMs: nowMs });
+    }
+    const trimmed = list.slice(0, 200);
+    writeStorage(PREF_KEYS.quickNotes, JSON.stringify(trimmed));
+    this.state = { ...this.state, learnedQuickNotes: trimmed };
+  }
+
   // --- Domain Actions ---
 
   async addSingleTransaction({ timestamp, type, category, amount, note, wallet }) {
+    this.recordQuickNote(category, null, note);
     await sheetsClient.appendRows('main', [
       [timestamp, type, category, Number(amount), note || '', wallet, ''],
     ]);
@@ -362,6 +473,7 @@ class AppStore {
     const rows = items.map((it, idx) => {
       const fullCat =
         it.subCat && it.subCat !== 'ทั่วไป' ? `${it.mainCat}: ${it.subCat}` : it.mainCat;
+      this.recordQuickNote(it.mainCat, it.subCat || 'ทั่วไป', it.note);
       const meta = buildBillMeta(billId, it.price, subtotal, disc, netTotal, shop);
       return [timestamp, type, fullCat, netItems[idx], it.note || '', wallet, meta];
     });
@@ -373,6 +485,7 @@ class AppStore {
 
   async addSavingsTransaction({ timestamp, actionType, wallet, amount, note, allocations }) {
     // actionType: 'เงินออม' | 'ถอนเงินออม' | 'กู้เงินออม' | 'คืนเงินกู้ออม'
+    this.recordQuickNote('บริหารเงินออม', actionType, note);
     const actionLabelMap = {
       เงินออม: 'ฝากเงินเพิ่ม',
       ถอนเงินออม: 'เบิกออกมาใช้',

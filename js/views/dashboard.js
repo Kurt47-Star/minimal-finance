@@ -1,19 +1,24 @@
 /**
- * View 2: Dashboard & Analytics (`js/views/dashboard.js`)
- * - Cycle selector + All Time view, Cycle Control (cut-off & new cycle), Multi-Wallet Balance Calibration
- * - 5 KPI cards (Net Wealth, Income, Expenses, Savings w/ pool & loan balance, Investments)
- * - Cycle-by-cycle Savings & Investments Comparison
- * - Smart Budget Tracker (toggle + inline editor + progress cards)
- * - Periodic Bar Analysis (Daily / Weekly / Monthly / Yearly) with category/sub-category filters & color grouping
- * - Expense Analysis: Donut (Main/Sub toggle), Horizontal Bar, Sub-category Breakdown Table, and Treemap down to bill notes
+ * View 2: Dashboard & Curated 10-Chart Analytics (`js/views/dashboard.js`)
+ * - Cycle selector + All Time view, Multi-Wallet Calibration, Cycle Control
+ * - 5 KPI cards + Financial Health & Burn Velocity strip
+ * - 🧠 Smart Spending Trend Advisor: live contextual commentary & recommended charts for the current moment
+ * - 🎛️ Interactive 10-Chart Picker (Presets: Recommended Now / Essential 5 / All 10 / Custom per-chart toggles)
+ * - 10 Curated Highest-Utility Chart Modules (#1..#10) with inline contextual commentary banners
  */
 
 import * as echarts from 'echarts';
 import { store } from '../state/store.js';
 import {
+  DASHBOARD_CHART_CATALOG,
+  analyzeSpendingTrendsAndRecommendations,
   cleanTypeName,
+  computeCategoryDeltaVsPrevCycle,
   computeCycleComparison,
+  computeDailyCashflowSeries,
   computeDashboardMetrics,
+  computeDayOfWeekPattern,
+  computeSpendingInsights,
   computeWalletBalances,
   evaluateBudgets,
   filterTransactionsByCycle,
@@ -34,6 +39,9 @@ const CHART_PALETTE = [
   '#64748b',
 ];
 
+const ESSENTIAL_IDS = DASHBOARD_CHART_CATALOG.filter((c) => c.essential).map((c) => c.id);
+const ALL_IDS = DASHBOARD_CHART_CATALOG.map((c) => c.id);
+
 function getBucketKey(tx, period) {
   const dt = tx.dateObj;
   if (!dt) return String(tx.dateOnly || 'Unknown');
@@ -44,7 +52,6 @@ function getBucketKey(tx, period) {
   if (period === 'daily') return `${y}-${m}-${d}`;
   if (period === 'monthly') return `${y}-${m}`;
   if (period === 'yearly') return `${y}`;
-  // Weekly: ISO week start (Monday)
   const copy = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
   const day = copy.getDay();
   const diff = (day === 0 ? -6 : 1) - day;
@@ -52,13 +59,42 @@ function getBucketKey(tx, period) {
   return `W ${copy.getFullYear()}-${String(copy.getMonth() + 1).padStart(2, '0')}-${String(copy.getDate()).padStart(2, '0')}`;
 }
 
+function renderInlineComment(commentObj) {
+  if (!commentObj || !commentObj.text) return '';
+  const toneClass =
+    commentObj.tone === 'danger'
+      ? 'tone-danger'
+      : commentObj.tone === 'warning'
+      ? 'tone-warning'
+      : commentObj.tone === 'good'
+      ? 'tone-good'
+      : '';
+  const badgeClass =
+    commentObj.tone === 'danger'
+      ? 'badge-danger'
+      : commentObj.tone === 'warning'
+      ? 'badge-warning'
+      : commentObj.tone === 'good'
+      ? 'badge-income'
+      : 'badge-neutral';
+  return `
+    <div class="chart-inline-comment ${toneClass}">
+      ${commentObj.badge ? `<span class="badge ${badgeClass}">${escapeHtml(commentObj.badge)}</span>` : ''}
+      <span>💬 ${escapeHtml(commentObj.text)}</span>
+    </div>
+  `;
+}
+
 export function createDashboardView() {
   const charts = new Map();
   let resizeHandler = null;
 
   const local = {
-    budgetOpen: true,
+    advisorOpen: true,
+    pickerOpen: true,
     budgetDraft: null,
+    dailyBarMode: 'grouped', // 'grouped' | 'stacked'
+    dailySeriesOn: { income: true, expense: true, savings: true, investment: true },
     period: 'daily', // 'daily' | 'weekly' | 'monthly' | 'yearly'
     barTypeFilter: 'ALL',
     barMainFilter: 'ALL',
@@ -66,6 +102,8 @@ export function createDashboardView() {
     barColorDim: 'type', // 'type' | 'mainCat' | 'subCat'
     pieLevel: 'mainCat', // 'mainCat' | 'subCat'
     treemapMainFilter: 'ALL',
+    drillTab: 'both', // 'treemap' | 'periodic' | 'both'
+    pendingScrollChartId: null,
   };
 
   function disposeCharts() {
@@ -125,6 +163,15 @@ export function createDashboardView() {
     return [...opts].sort((a, b) => a.localeCompare(b, 'th'));
   }
 
+  function resolveVisibleCharts(state, recommendedChartIds) {
+    if (state.dashPreset === 'all') return [...ALL_IDS];
+    if (state.dashPreset === 'essential') return [...ESSENTIAL_IDS];
+    if (state.dashPreset === 'recommended') {
+      return recommendedChartIds.length > 0 ? [...recommendedChartIds] : [...ESSENTIAL_IDS];
+    }
+    return state.dashCustomCharts?.length > 0 ? [...state.dashCustomCharts] : [...ESSENTIAL_IDS];
+  }
+
   function render(container, state) {
     disposeCharts();
 
@@ -132,7 +179,8 @@ export function createDashboardView() {
     const selectedCycle =
       state.selectedCycleId === 'ALL_TIME'
         ? { id: 'ALL_TIME', name: '🌟 แสดงข้อมูลทั้งหมด (All Time)' }
-        : cyclesDesc.find((c) => c.id === state.selectedCycleId) || cyclesDesc[0] || { id: 'ALL_TIME', name: 'All Time' };
+        : cyclesDesc.find((c) => c.id === state.selectedCycleId) ||
+          cyclesDesc[0] || { id: 'ALL_TIME', name: 'All Time' };
 
     const { cycleTransactions, cumulativeTransactions } = filterTransactionsByCycle(
       state.transactions,
@@ -146,6 +194,30 @@ export function createDashboardView() {
     const cycleComparison = computeCycleComparison(state.transactions, state.cycles);
     const budgetCards = evaluateBudgets(metrics.expenseRows, state.budgets);
     const budgetOptions = buildExpenseBudgetOptions(state);
+
+    // Deep analytics & Smart Trend Advisor
+    const dailyCashflow = computeDailyCashflowSeries(cycleTransactions);
+    const dowPattern = computeDayOfWeekPattern(metrics.expenseRows);
+    const insights = computeSpendingInsights(cycleTransactions, metrics);
+    const categoryDelta = computeCategoryDeltaVsPrevCycle(
+      state.transactions,
+      state.cycles,
+      selectedCycle
+    );
+    const advisor = analyzeSpendingTrendsAndRecommendations({
+      selectedCycle,
+      metrics,
+      insights,
+      dowPattern,
+      budgetCards,
+      categoryDelta,
+      dailyCashflow,
+    });
+
+    const activeChartIds = resolveVisibleCharts(state, advisor.recommendedChartIds);
+    const isVisible = (id) => activeChartIds.includes(id);
+    const isRecommended = (id) => advisor.recommendedChartIds.includes(id);
+    const catalogById = new Map(DASHBOARD_CHART_CATALOG.map((c) => [c.id, c]));
 
     if (!local.budgetDraft) {
       local.budgetDraft = state.budgets.map((b) => ({ ...b }));
@@ -207,14 +279,51 @@ export function createDashboardView() {
 
     const activeCycle = state.cycles.find((c) => c.status === 'ACTIVE');
 
+    // Daily spending heatmap HTML
+    const heatmapHtml =
+      insights.heatmapDays.length === 0
+        ? `<div class="empty-state">ยังไม่มีรายจ่ายสำหรับแสดงแผนที่ความร้อน</div>`
+        : `
+      <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(76px, 1fr)); gap:8px;">
+        ${insights.heatmapDays
+          .map((d) => {
+            const intensity = insights.maxDailySpend > 0 ? d.amount / insights.maxDailySpend : 0;
+            const alpha = (0.12 + intensity * 0.72).toFixed(2);
+            const textColor = intensity > 0.55 ? '#ffffff' : 'var(--text-primary)';
+            return `
+              <div
+                title="${escapeHtml(d.date)}: ${formatCurrency(d.amount)}"
+                style="padding:9px 8px; border-radius:10px; background:rgba(224, 82, 60, ${alpha}); color:${textColor}; border:1px solid var(--border-subtle); text-align:center;"
+              >
+                <div style="font-size:11px; opacity:0.85;">${escapeHtml(d.date.slice(5))}</div>
+                <div class="mono" style="font-size:12.5px; font-weight:800; margin-top:2px;">${formatCurrency(d.amount, 0)}</div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+
+    const hideBtnHtml = (id) =>
+      activeChartIds.length > 1
+        ? `<button type="button" class="btn btn-ghost btn-sm btn-hide-chart" data-hide-chart="${id}" title="ซ่อนกราฟนี้ชั่วคราว">ซ่อน ✕</button>`
+        : '';
+
+    const dailyPillarChips = [
+      { key: 'income', label: '📥 รายรับ', color: '#16a34a' },
+      { key: 'expense', label: '💸 รายจ่าย', color: '#e0523c' },
+      { key: 'savings', label: '🐷 เงินออม', color: '#0284c7' },
+      { key: 'investment', label: '📈 เงินลงทุน', color: '#d97706' },
+    ];
+
     container.innerHTML = `
       <div class="stack-lg">
         <!-- Top Bar: Title + Cycle Selector -->
         <div class="card card-compact">
           <div class="row-between">
             <div>
-              <h1 class="card-title" style="font-size:19px;">📊 Dashboard & Analytics</h1>
-              <p class="card-subtitle">วิเคราะห์ภาพรวมการเงินตามรอบบัญชี (Accounting Cycles)</p>
+              <h1 class="card-title" style="font-size:19px;">📊 Dashboard & Smart Spending Analytics</h1>
+              <p class="card-subtitle">คัดสรร 10 กราฟสำคัญ เลือกเปิด-ปิดได้ตามต้องการ พร้อมผู้ช่วยวิเคราะห์แนวโน้มและแนะนำกราฟอัตโนมัติ</p>
             </div>
             <div class="row-wrap" style="min-width:260px;">
               <label for="dash-cycle-select" class="sr-only">เลือกรอบบัญชี</label>
@@ -249,7 +358,7 @@ export function createDashboardView() {
           <div class="metric-card">
             <div class="metric-label"><span>Expenses (รายจ่าย)</span><span class="text-expense">↘</span></div>
             <div class="metric-value text-expense">${formatCurrency(metrics.expenses, 0)}</div>
-            <div class="metric-foot">${metrics.expenseRows.length} รายการ</div>
+            <div class="metric-foot">${metrics.expenseRows.length} รายการ (${insights.expenseRate.toFixed(1)}% ของรายรับ)</div>
           </div>
           <div class="metric-card">
             <div class="metric-label"><span>Savings (เงินออม)</span><span class="text-savings">🐷</span></div>
@@ -259,8 +368,158 @@ export function createDashboardView() {
           <div class="metric-card">
             <div class="metric-label"><span>Investments (ลงทุน)</span><span class="text-invest">📈</span></div>
             <div class="metric-value text-invest">${formatCurrency(metrics.investments, 0)}</div>
-            <div class="metric-foot">ยอดลงทุนในรอบนี้</div>
+            <div class="metric-foot">${insights.investmentRate.toFixed(1)}% ของรายรับ</div>
           </div>
+        </section>
+
+        <!-- Financial Health & Spending Velocity Strip -->
+        <section class="grid-4" aria-label="Financial Health & Spending Velocity">
+          <div class="metric-card">
+            <div class="metric-label"><span>💪 อัตราสร้างความมั่งคั่ง</span><span class="badge ${insights.wealthRate >= 20 ? 'badge-income' : 'badge-warning'}">${insights.wealthRate.toFixed(1)}%</span></div>
+            <div class="metric-value text-savings">${insights.savingsRate.toFixed(1)}% + ${insights.investmentRate.toFixed(1)}%</div>
+            <div class="metric-foot">ออม + ลงทุน เทียบรายรับ (เป้า ≥ 20%)</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label"><span>🔥 อัตราใช้เงินเฉลี่ย/วัน</span></div>
+            <div class="metric-value text-expense">${formatCurrency(insights.dailyBurnRate, 0)}/วัน</div>
+            <div class="metric-foot">คาดการณ์ 30 วัน ≈ ${formatCurrency(insights.projectedMonthlySpend, 0)}</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label"><span>🛡️ No-Spend Days</span></div>
+            <div class="metric-value text-income">${insights.noSpendDays} วัน</div>
+            <div class="metric-foot">ไม่ใช้จ่ายเลยจากช่วง ${insights.spanDays} วัน (จ่าย ${insights.spendDaysCount} วัน)</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label"><span>📅 วันใช้เงินหนักสุด</span><span class="badge badge-expense">วัน${escapeHtml(dowPattern.peakDay?.label || '-')}</span></div>
+            <div class="metric-value">${formatCurrency(dowPattern.peakDay?.total || 0, 0)}</div>
+            <div class="metric-foot">วันธรรมดาเฉลี่ย ${formatCurrency(dowPattern.weekdayAvg, 0)} vs สุดสัปดาห์ ${formatCurrency(dowPattern.weekendAvg, 0)}</div>
+          </div>
+        </section>
+
+        <!-- 🧠 Smart Spending Trend Advisor -->
+        <section class="advisor-panel" aria-label="Smart Spending Trend Advisor">
+          <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                <h2 class="card-title" style="font-size:16px;">🧠 ผู้ช่วยวิเคราะห์แนวโน้มตอนนี้ & กราฟที่แนะนำให้เปิดดู</h2>
+                <span class="badge badge-savings">${escapeHtml(advisor.timingBadge)}</span>
+              </div>
+              <p style="font-size:13.5px; font-weight:600; color:var(--text-primary); margin:0;">${escapeHtml(advisor.headline)}</p>
+              <p style="font-size:12.5px; color:var(--text-muted); margin:0;">💡 ${escapeHtml(advisor.timingAdvice)}</p>
+            </div>
+            <div style="display:flex; gap:8px; align-items:center;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-apply-recommended">
+                ✨ โฟกัสเฉพาะ ${advisor.recommendedChartIds.length} กราฟที่แนะนำตอนนี้
+              </button>
+              <button type="button" class="btn btn-sm" id="btn-toggle-advisor">
+                ${local.advisorOpen ? 'ย่อคำแนะนำ ▴' : `ดูคำแนะนำ (${advisor.recommendations.length}) ▾`}
+              </button>
+            </div>
+          </div>
+
+          ${
+            local.advisorOpen && advisor.recommendations.length > 0
+              ? `
+            <div class="advisor-rec-grid">
+              ${advisor.recommendations
+                .map((rec) => {
+                  const toneClass =
+                    rec.severity === 'danger'
+                      ? 'tone-danger'
+                      : rec.severity === 'warning'
+                      ? 'tone-warning'
+                      : rec.severity === 'good'
+                      ? 'tone-good'
+                      : '';
+                  const targetSpec = catalogById.get(rec.primaryChartId);
+                  return `
+                    <div class="advisor-rec-card ${toneClass}">
+                      <div style="display:flex; flex-direction:column; gap:5px;">
+                        <div style="font-size:13.5px; font-weight:700; color:var(--text-primary);">
+                          ${escapeHtml(rec.icon)} ${escapeHtml(rec.title)}
+                        </div>
+                        <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">
+                          ${escapeHtml(rec.detail)}
+                        </div>
+                      </div>
+                      <div class="row-between" style="padding-top:4px;">
+                        <span class="badge badge-neutral">
+                          ${rec.chartIds.map((cid) => `#${catalogById.get(cid)?.num || ''}`).join(', ')}
+                        </span>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-jump-chart"
+                          data-jump-chart="${escapeHtml(rec.primaryChartId)}"
+                        >
+                          👁️ เปิดดูกราฟ #${targetSpec?.num || ''}
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+              : ''
+          }
+        </section>
+
+        <!-- 🎛️ 10-Chart Selector Panel -->
+        <section class="card card-compact stack-sm" aria-label="Dashboard Chart Selector">
+          <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+            <div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <h2 class="card-title" style="font-size:15px;">🎛️ เลือกรูปแบบกราฟที่ต้องการแสดง (คัดสรร 10 มุมมองสำคัญ)</h2>
+                <span class="badge badge-neutral">กำลังแสดง ${activeChartIds.length} / 10 กราฟ</span>
+              </div>
+              <p class="card-subtitle">คลิกเลือกโหมดอัตโนมัติ หรือติ๊กเปิด-ปิดแต่ละกราฟด้านล่างได้อิสระ (ระบบจำค่าที่เลือกไว้ให้)</p>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+              <div class="segmented" id="dash-preset-seg">
+                <button type="button" class="seg-btn ${state.dashPreset === 'recommended' ? 'active' : ''}" data-preset="recommended">
+                  ✨ แนะนำตอนนี้ (${advisor.recommendedChartIds.length})
+                </button>
+                <button type="button" class="seg-btn ${state.dashPreset === 'essential' ? 'active' : ''}" data-preset="essential">
+                  ⚡ กราฟหลัก (5)
+                </button>
+                <button type="button" class="seg-btn ${state.dashPreset === 'all' ? 'active' : ''}" data-preset="all">
+                  📊 แสดงครบทั้ง 10
+                </button>
+                ${
+                  state.dashPreset === 'custom'
+                    ? `<button type="button" class="seg-btn active" data-preset="custom">🎯 เลือกเอง (${activeChartIds.length})</button>`
+                    : ''
+                }
+              </div>
+              <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-picker">
+                ${local.pickerOpen ? 'ซ่อนตัวเลือก ▴' : 'เลือกกราฟเอง ▾'}
+              </button>
+            </div>
+          </div>
+
+          ${
+            local.pickerOpen
+              ? `
+            <div class="chart-picker-grid">
+              ${DASHBOARD_CHART_CATALOG.map((c) => {
+                const on = isVisible(c.id);
+                const rec = isRecommended(c.id);
+                return `
+                  <button
+                    type="button"
+                    class="chart-toggle-chip ${on ? 'active' : ''}"
+                    data-toggle-chart="${c.id}"
+                    title="${escapeHtml(c.purpose)}"
+                  >
+                    <span class="chip-label">${on ? '✅' : '⬜'} ${escapeHtml(c.icon)} ${escapeHtml(c.shortLabel)}</span>
+                    ${rec ? `<span class="chart-rec-dot">💡 แนะนำ</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          `
+              : ''
+          }
         </section>
 
         <!-- Multi-Wallet Calibration + Cycle Control -->
@@ -311,20 +570,102 @@ export function createDashboardView() {
           </details>
         </div>
 
-        <!-- Smart Budget Tracker -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">🛡️ Smart Budget Tracker</h2>
-              <p class="card-subtitle">เทียบยอดใช้จ่ายจริงในรอบบัญชีกับงบประมาณที่ตั้งไว้</p>
-            </div>
-            <label class="checkbox-row">
-              <input type="checkbox" id="toggle-budget-view" ${local.budgetOpen ? 'checked' : ''} />
-              <span>แสดง Budget Tracker</span>
-            </label>
-          </div>
+        <!-- =================================================================
+             CURATED 10 SELECTABLE DASHBOARD CHARTS (#1 .. #10)
+             ================================================================= -->
 
-          <div class="${local.budgetOpen ? 'stack-md' : 'hidden'}">
+        <!-- #1 Daily 4-Pillar Cashflow Bar Chart -->
+        ${
+          isVisible('daily_cashflow')
+            ? `
+          <section id="dash-chart-daily_cashflow" class="card stack-sm">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #1</span>
+                  <h2 class="card-title">📊 Daily Cashflow 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)</h2>
+                </div>
+                <p class="card-subtitle">เห็นทุกความเคลื่อนไหวของเงินรายวัน พร้อมปุ่มปิด/เปิดแต่ละเสาเพื่อซูมดูสเกลรายจ่ายชัดๆ</p>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div class="segmented" id="daily-bar-mode-seg">
+                  <button type="button" class="seg-btn ${local.dailyBarMode === 'grouped' ? 'active' : ''}" data-mode="grouped">เทียบเคียง</button>
+                  <button type="button" class="seg-btn ${local.dailyBarMode === 'stacked' ? 'active' : ''}" data-mode="stacked">ซ้อนรวม</button>
+                </div>
+                ${hideBtnHtml('daily_cashflow')}
+              </div>
+            </div>
+            ${renderInlineComment(advisor.chartComments.daily_cashflow)}
+            <div class="chip-list" id="daily-pillar-toggles">
+              ${dailyPillarChips
+                .map((p) => {
+                  const on = local.dailySeriesOn[p.key];
+                  return `
+                    <button
+                      type="button"
+                      class="chip"
+                      data-pillar="${p.key}"
+                      style="${on ? `border-color:${p.color}; color:var(--text-primary);` : 'opacity:0.45; border-style:dashed;'}"
+                    >
+                      <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${p.color}; margin-right:5px;"></span>
+                      ${p.label}
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+            ${
+              dailyCashflow.length === 0
+                ? `<div class="empty-state">ไม่มีรายการกระแสเงินสดในรอบบัญชีที่เลือก</div>`
+                : `<div id="chart-daily-cashflow" class="chart-box"></div>`
+            }
+          </section>
+        `
+            : ''
+        }
+
+        <!-- #2 Cumulative Expense Burn Curve -->
+        ${
+          isVisible('cumulative_burn')
+            ? `
+          <section id="dash-chart-cumulative_burn" class="card stack-sm">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #2</span>
+                  <h2 class="card-title">📉 เส้นความเร็วรายจ่ายสะสม & เงินสดสุทธิ (Cumulative Burn Curve)</h2>
+                </div>
+                <p class="card-subtitle">ความชันของเส้นสีแดง = ความเร็วในการเผาเงิน เทียบกับกระแสเงินสดสุทธิที่เหลือในรอบ</p>
+              </div>
+              ${hideBtnHtml('cumulative_burn')}
+            </div>
+            ${renderInlineComment(advisor.chartComments.cumulative_burn)}
+            ${
+              dailyCashflow.length === 0
+                ? `<div class="empty-state">ยังไม่มีข้อมูลเพียงพอ</div>`
+                : `<div id="chart-cum-burn" class="chart-box chart-box-sm"></div>`
+            }
+          </section>
+        `
+            : ''
+        }
+
+        <!-- #3 Smart Budget Tracker -->
+        ${
+          isVisible('budget_tracker')
+            ? `
+          <section id="dash-chart-budget_tracker" class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #3</span>
+                  <h2 class="card-title">🛡️ Smart Budget Tracker (แถบติดตามเพดานงบรายหมวด)</h2>
+                </div>
+                <p class="card-subtitle">เทียบยอดใช้จ่ายจริงในรอบบัญชีกับงบประมาณที่ตั้งไว้ พร้อมสัญญาณเตือนเขียว/เหลือง/แดง</p>
+              </div>
+              ${hideBtnHtml('budget_tracker')}
+            </div>
+            ${renderInlineComment(advisor.chartComments.budget_tracker)}
             ${
               budgetCards.length === 0
                 ? `<div class="empty-state">ยังไม่ได้ตั้งงบประมาณสำหรับหมวดหมู่ใดๆ — เพิ่มได้ในกล่องตั้งค่าด้านล่าง</div>`
@@ -411,148 +752,331 @@ export function createDashboardView() {
                 </div>
               </div>
             </details>
-          </div>
-        </section>
+          </section>
+        `
+            : ''
+        }
 
-        <!-- Cycle-by-Cycle Savings & Investments Comparison -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">📈 เปรียบเทียบเงินออม & เงินลงทุนรายรอบบัญชี (Cycle Comparison)</h2>
-              <p class="card-subtitle">ติดตามวินัยการออมและการลงทุนข้ามแต่ละรอบบัญชี</p>
+        <!-- #4 Category Share Donut + Ranking Bar + Breakdown Table -->
+        ${
+          isVisible('category_donut')
+            ? `
+          <section id="dash-chart-category_donut" class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #4</span>
+                  <h2 class="card-title">🍩 สัดส่วน & จัดอันดับหมวดหมู่รายจ่าย (Category Share & Ranking)</h2>
+                </div>
+                <p class="card-subtitle">ดูว่าเงินส่วนใหญ่ไหลไปที่หมวดหลักหรือหมวดย่อยใด พร้อมตารางสรุปจำนวนครั้งและค่าเฉลี่ย</p>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div class="segmented" id="pie-level-seg">
+                  <button type="button" class="seg-btn ${local.pieLevel === 'mainCat' ? 'active' : ''}" data-level="mainCat">หมวดหมู่หลัก</button>
+                  <button type="button" class="seg-btn ${local.pieLevel === 'subCat' ? 'active' : ''}" data-level="subCat">หมวดหมู่ย่อย</button>
+                </div>
+                ${hideBtnHtml('category_donut')}
+              </div>
             </div>
-          </div>
-          <div class="grid-2">
-            <div id="chart-cycle-compare" class="chart-box chart-box-sm"></div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>รอบบัญชี</th>
-                    <th class="num-col">รายรับ</th>
-                    <th class="num-col">รายจ่าย</th>
-                    <th class="num-col">🐷 เงินออม</th>
-                    <th class="num-col">📈 เงินลงทุน</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  ${[...cycleComparison]
-                    .reverse()
-                    .map(
-                      (c) => `
-                    <tr>
-                      <td><strong>${escapeHtml(c.name)}</strong> ${c.status === 'ACTIVE' ? '<span class="badge badge-income">ACTIVE</span>' : ''}</td>
-                      <td class="num-col mono text-income">${formatCurrency(c.income, 0)}</td>
-                      <td class="num-col mono text-expense">${formatCurrency(c.expenses, 0)}</td>
-                      <td class="num-col mono text-savings">${formatCurrency(c.savings, 0)}</td>
-                      <td class="num-col mono text-invest">${formatCurrency(c.investments, 0)}</td>
-                    </tr>
-                  `
-                    )
-                    .join('')}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
+            ${renderInlineComment(advisor.chartComments.category_donut)}
+            ${
+              metrics.expenseRows.length === 0
+                ? `<div class="empty-state">ไม่มีข้อมูลรายจ่ายในรอบบัญชีที่เลือก</div>`
+                : `
+              <div class="grid-2">
+                <div id="chart-expense-donut" class="chart-box"></div>
+                <div id="chart-expense-hbar" class="chart-box"></div>
+              </div>
+              <details class="expander">
+                <summary>📋 ดูตารางสรุปรายจ่ายแยกตามหมวดหมู่ย่อย (${subStats.length} หมวดย่อย)</summary>
+                <div class="expander-body">
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>หมวดหมู่หลัก</th>
+                          <th>หมวดหมู่ย่อย</th>
+                          <th class="num-col">จำนวนครั้ง</th>
+                          <th class="num-col">ยอดรวม</th>
+                          <th class="num-col">เฉลี่ย/ครั้ง</th>
+                          <th class="num-col">สัดส่วน %</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${subStats
+                          .map(
+                            (s) => `
+                          <tr>
+                            <td><strong>${escapeHtml(s.mainCat)}</strong></td>
+                            <td>${escapeHtml(s.subCat)}</td>
+                            <td class="num-col mono">${s.count}</td>
+                            <td class="num-col mono text-expense"><strong>${formatCurrency(s.sum)}</strong></td>
+                            <td class="num-col mono">${formatCurrency(s.avg)}</td>
+                            <td class="num-col mono">${s.share.toFixed(1)}%</td>
+                          </tr>
+                        `
+                          )
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+            `
+            }
+          </section>
+        `
+            : ''
+        }
 
-        <!-- Periodic Bar Analysis -->
-        <section class="card">
-          <div class="card-header">
-            <div>
-              <h2 class="card-title">📊 Periodic Bar Analysis (รายวัน / รายสัปดาห์ / รายเดือน / รายปี)</h2>
-              <p class="card-subtitle">กรองตามประเภท หมวดหมู่หลัก หมวดหมู่ย่อย และเปลี่ยนมิติสีได้อย่างอิสระ</p>
+        <!-- #5 Cycle-over-Cycle Category Delta (This Cycle vs Previous Cycle) -->
+        ${
+          isVisible('mom_category')
+            ? `
+          <section id="dash-chart-mom_category" class="card stack-sm">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #5</span>
+                  <h2 class="card-title">⚖️ เทียบรายจ่ายรายหมวด รอบนี้ vs รอบก่อนหน้า (Cycle-over-Cycle Delta)</h2>
+                </div>
+                <p class="card-subtitle">เห็นทันทีว่าหมวดไหนบานขึ้นหรือประหยัดลงเมื่อเทียบกับรอบบัญชีก่อนหน้า</p>
+              </div>
+              ${hideBtnHtml('mom_category')}
             </div>
-            <div class="segmented" id="bar-period-seg">
-              <button type="button" class="seg-btn ${local.period === 'daily' ? 'active' : ''}" data-period="daily">รายวัน</button>
-              <button type="button" class="seg-btn ${local.period === 'weekly' ? 'active' : ''}" data-period="weekly">รายสัปดาห์</button>
-              <button type="button" class="seg-btn ${local.period === 'monthly' ? 'active' : ''}" data-period="monthly">รายเดือน</button>
-              <button type="button" class="seg-btn ${local.period === 'yearly' ? 'active' : ''}" data-period="yearly">รายปี</button>
-            </div>
+            ${renderInlineComment(advisor.chartComments.mom_category)}
+            ${
+              !categoryDelta.hasPrevCycle || categoryDelta.categories.length === 0
+                ? `<div class="empty-state">ต้องเลือกรอบบัญชีที่มีรอบก่อนหน้าเปรียบเทียบ (ไม่ใช่รอบแรกสุดหรือ All Time)</div>`
+                : `
+              <div class="grid-2">
+                <div id="chart-mom-category" class="chart-box chart-box-sm"></div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>หมวดหมู่หลัก</th>
+                        <th class="num-col">${escapeHtml(categoryDelta.prevCycleName)}</th>
+                        <th class="num-col">รอบนี้</th>
+                        <th class="num-col">เปลี่ยนแปลง</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${categoryDelta.categories
+                        .map((c) => {
+                          const sign = c.delta > 0 ? '+' : '';
+                          const cls = c.delta > 0 ? 'text-expense' : c.delta < 0 ? 'text-income' : 'text-muted';
+                          return `
+                            <tr>
+                              <td><strong>${escapeHtml(c.mainCat)}</strong></td>
+                              <td class="num-col mono text-muted">${formatCurrency(c.previous, 0)}</td>
+                              <td class="num-col mono"><strong>${formatCurrency(c.current, 0)}</strong></td>
+                              <td class="num-col mono ${cls}">
+                                <strong>${sign}${formatCurrency(c.delta, 0)}</strong>
+                                ${c.previous > 0 ? `<span style="font-size:11.5px;"> (${sign}${c.deltaPct.toFixed(0)}%)</span>` : ''}
+                              </td>
+                            </tr>
+                          `;
+                        })
+                        .join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            `
+            }
+          </section>
+        `
+            : ''
+        }
+
+        <!-- #6 Day-of-Week Pattern + #7 Daily Spending Heatmap (paired cleanly when both visible) -->
+        ${
+          isVisible('dow_pattern') || isVisible('spending_heatmap')
+            ? `
+          <div class="${isVisible('dow_pattern') && isVisible('spending_heatmap') ? 'grid-2' : 'stack-lg'}">
+            ${
+              isVisible('dow_pattern')
+                ? `
+              <section id="dash-chart-dow_pattern" class="card stack-sm">
+                <div class="card-header" style="margin-bottom:0;">
+                  <div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span class="badge badge-savings">กราฟ #6</span>
+                      <h2 class="card-title">🗓️ พฤติกรรมการจ่ายตามวัน จ.–อา.</h2>
+                    </div>
+                    <p class="card-subtitle">เปรียบเทียบวันทำงาน (ฟ้า) กับวันหยุด (แดง) เพื่อจับจังหวะไลฟ์สไตล์</p>
+                  </div>
+                  ${hideBtnHtml('dow_pattern')}
+                </div>
+                ${renderInlineComment(advisor.chartComments.dow_pattern)}
+                ${
+                  metrics.expenseRows.length === 0
+                    ? `<div class="empty-state">ไม่มีรายจ่ายในรอบนี้</div>`
+                    : `<div id="chart-dow-pattern" class="chart-box chart-box-sm"></div>`
+                }
+              </section>
+            `
+                : ''
+            }
+
+            ${
+              isVisible('spending_heatmap')
+                ? `
+              <section id="dash-chart-spending_heatmap" class="card stack-sm">
+                <div class="card-header" style="margin-bottom:0;">
+                  <div>
+                    <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                      <span class="badge badge-savings">กราฟ #7</span>
+                      <h2 class="card-title">🔥 Spending Intensity Heatmap</h2>
+                    </div>
+                    <p class="card-subtitle">สีเข้ม = วันที่จ่ายเงินสูง มองเห็นช่วงเวลาที่เงินรั่วไหลในภาพเดียว</p>
+                  </div>
+                  ${hideBtnHtml('spending_heatmap')}
+                </div>
+                ${renderInlineComment(advisor.chartComments.spending_heatmap)}
+                ${heatmapHtml}
+              </section>
+            `
+                : ''
+            }
           </div>
+        `
+            : ''
+        }
 
-          <div class="grid-4" style="margin-bottom:14px;">
-            <div class="form-group">
-              <label class="form-label" for="bar-type-filter">กรองประเภท</label>
-              <select id="bar-type-filter" class="select">
-                <option value="ALL">ทั้งหมด</option>
-                ${cleanTypes.map((t) => `<option value="${escapeHtml(t)}" ${local.barTypeFilter === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
-              </select>
+        <!-- #8 Frequent Habits (Latte Factor) vs Top 5 Big-Ticket Spikes -->
+        ${
+          isVisible('habits_and_spikes')
+            ? `
+          <section id="dash-chart-habits_and_spikes" class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #8</span>
+                  <h2 class="card-title">🔁 เทียบรายจ่ายจุกจิกซ้ำบ่อย (Latte Factor) vs 5 รายจ่ายก้อนใหญ่สุด</h2>
+                </div>
+                <p class="card-subtitle">ดูคู่กันเพื่อฟันธงว่าควรตัด "ของชิ้นใหญ่ที่เกิดไม่บ่อย" หรือ "รูรั่วชิ้นเล็กที่จ่ายซ้ำทุกวัน"</p>
+              </div>
+              ${hideBtnHtml('habits_and_spikes')}
             </div>
-            <div class="form-group">
-              <label class="form-label" for="bar-main-filter">กรองหมวดหมู่หลัก</label>
-              <select id="bar-main-filter" class="select">
-                <option value="ALL">ทั้งหมด</option>
-                ${barMainOptions.map((m) => `<option value="${escapeHtml(m)}" ${local.barMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="bar-sub-filter">กรองหมวดหมู่ย่อย</label>
-              <select id="bar-sub-filter" class="select">
-                <option value="ALL">ทั้งหมด</option>
-                ${barSubOptions.map((s) => `<option value="${escapeHtml(s)}" ${local.barSubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="bar-color-dim">แยกสีแท่งตาม</label>
-              <select id="bar-color-dim" class="select">
-                <option value="type" ${local.barColorDim === 'type' ? 'selected' : ''}>ประเภทรายการ</option>
-                <option value="mainCat" ${local.barColorDim === 'mainCat' ? 'selected' : ''}>หมวดหมู่หลัก</option>
-                <option value="subCat" ${local.barColorDim === 'subCat' ? 'selected' : ''}>หมวดหมู่ย่อย</option>
-              </select>
-            </div>
-          </div>
-
-          <div id="chart-periodic-bar" class="chart-box"></div>
-        </section>
-
-        <!-- Expense Analysis (Donut + Horizontal Bar + Table + Treemap) -->
-        <section class="card stack-md">
-          <div class="card-header" style="margin-bottom:0;">
-            <div>
-              <h2 class="card-title">🍩 Expense Analysis (เจาะลึกสัดส่วนรายจ่าย)</h2>
-              <p class="card-subtitle">วิเคราะห์ตั้งแต่ภาพรวมหมวดหมู่หลัก หมวดหมู่ย่อย ไปจนถึงรายละเอียดแต่ละบิล</p>
-            </div>
-            <div class="segmented" id="pie-level-seg">
-              <button type="button" class="seg-btn ${local.pieLevel === 'mainCat' ? 'active' : ''}" data-level="mainCat">หมวดหมู่หลัก</button>
-              <button type="button" class="seg-btn ${local.pieLevel === 'subCat' ? 'active' : ''}" data-level="subCat">หมวดหมู่ย่อย</button>
-            </div>
-          </div>
-
-          ${
-            metrics.expenseRows.length === 0
-              ? `<div class="empty-state">ไม่มีข้อมูลรายจ่ายในรอบบัญชีที่เลือก</div>`
-              : `
+            ${renderInlineComment(advisor.chartComments.habits_and_spikes)}
             <div class="grid-2">
-              <div id="chart-expense-donut" class="chart-box"></div>
-              <div id="chart-expense-hbar" class="chart-box"></div>
-            </div>
+              <div class="stack-sm">
+                <h3 class="section-heading" style="margin:0;">☕ พฤติกรรมที่จ่ายซ้ำบ่อย (Frequent Habits)</h3>
+                ${
+                  insights.topHabits.length === 0
+                    ? `<div class="empty-state">ยังไม่มีรายจ่ายในรอบนี้</div>`
+                    : `
+                  <div class="table-wrap">
+                    <table class="data-table">
+                      <thead>
+                        <tr>
+                          <th>รายการ / พฤติกรรม</th>
+                          <th class="num-col">จำนวนครั้ง</th>
+                          <th class="num-col">เฉลี่ย/ครั้ง</th>
+                          <th class="num-col">รวมทั้งหมด</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${insights.topHabits
+                          .map(
+                            (h) => `
+                          <tr>
+                            <td>
+                              <strong>${escapeHtml(h.label)}</strong>
+                              <div style="font-size:11.5px; color:var(--text-muted);">${escapeHtml(h.category)}</div>
+                            </td>
+                            <td class="num-col mono"><span class="badge badge-neutral">${h.count} ครั้ง</span></td>
+                            <td class="num-col mono">${formatCurrency(h.avg, 0)}</td>
+                            <td class="num-col mono text-expense"><strong>${formatCurrency(h.total, 0)}</strong></td>
+                          </tr>
+                        `
+                          )
+                          .join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                `
+                }
+              </div>
 
-            <div>
-              <h3 class="section-heading">ตารางสรุปรายจ่ายแยกตามหมวดหมู่ย่อย (Sub-category Breakdown)</h3>
+              <div class="stack-sm">
+                <h3 class="section-heading" style="margin:0;">💎 Top 5 รายจ่ายก้อนใหญ่สุด (Big-Ticket Spikes)</h3>
+                ${
+                  insights.topExpenses.length === 0
+                    ? `<div class="empty-state">ยังไม่มีรายจ่ายในรอบนี้</div>`
+                    : `
+                  <div class="tx-list">
+                    ${insights.topExpenses
+                      .map(
+                        (it, idx) => `
+                      <div class="tx-item" style="padding:10px 12px;">
+                        <div class="tx-item-top">
+                          <div>
+                            <div class="tx-item-title">#${idx + 1} ${escapeHtml(it.note)}</div>
+                            <div class="tx-item-meta">
+                              <span>${escapeHtml(it.category)}</span>
+                              <span>• ${escapeHtml(it.date)}</span>
+                              <span>• ${escapeHtml(it.wallet)}</span>
+                            </div>
+                          </div>
+                          <div class="tx-item-amount text-expense">${formatCurrency(it.amount)}</div>
+                        </div>
+                      </div>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                `
+                }
+              </div>
+            </div>
+          </section>
+        `
+            : ''
+        }
+
+        <!-- #9 Cycle-by-Cycle Savings & Investments Comparison -->
+        ${
+          isVisible('cycle_wealth')
+            ? `
+          <section id="dash-chart-cycle_wealth" class="card stack-sm">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #9</span>
+                  <h2 class="card-title">📈 แนวโน้มเงินออม & เงินลงทุนข้ามรอบบัญชี (Cycle Wealth Trend)</h2>
+                </div>
+                <p class="card-subtitle">ติดตามความสม่ำเสมอของการออมและการลงทุนเปรียบเทียบข้ามแต่ละรอบบัญชี</p>
+              </div>
+              ${hideBtnHtml('cycle_wealth')}
+            </div>
+            ${renderInlineComment(advisor.chartComments.cycle_wealth)}
+            <div class="grid-2">
+              <div id="chart-cycle-compare" class="chart-box chart-box-sm"></div>
               <div class="table-wrap">
                 <table class="data-table">
                   <thead>
                     <tr>
-                      <th>หมวดหมู่หลัก</th>
-                      <th>หมวดหมู่ย่อย</th>
-                      <th class="num-col">จำนวนครั้ง</th>
-                      <th class="num-col">ยอดรวม</th>
-                      <th class="num-col">เฉลี่ย/ครั้ง</th>
-                      <th class="num-col">สัดส่วน %</th>
+                      <th>รอบบัญชี</th>
+                      <th class="num-col">รายรับ</th>
+                      <th class="num-col">รายจ่าย</th>
+                      <th class="num-col">🐷 เงินออม</th>
+                      <th class="num-col">📈 เงินลงทุน</th>
                     </tr>
                   </thead>
                   <tbody>
-                    ${subStats
+                    ${[...cycleComparison]
+                      .reverse()
                       .map(
-                        (s) => `
+                        (c) => `
                       <tr>
-                        <td><strong>${escapeHtml(s.mainCat)}</strong></td>
-                        <td>${escapeHtml(s.subCat)}</td>
-                        <td class="num-col mono">${s.count}</td>
-                        <td class="num-col mono text-expense"><strong>${formatCurrency(s.sum)}</strong></td>
-                        <td class="num-col mono">${formatCurrency(s.avg)}</td>
-                        <td class="num-col mono">${s.share.toFixed(1)}%</td>
+                        <td><strong>${escapeHtml(c.name)}</strong> ${c.status === 'ACTIVE' ? '<span class="badge badge-income">ACTIVE</span>' : ''}</td>
+                        <td class="num-col mono text-income">${formatCurrency(c.income, 0)}</td>
+                        <td class="num-col mono text-expense">${formatCurrency(c.expenses, 0)}</td>
+                        <td class="num-col mono text-savings">${formatCurrency(c.savings, 0)}</td>
+                        <td class="num-col mono text-invest">${formatCurrency(c.investments, 0)}</td>
                       </tr>
                     `
                       )
@@ -561,38 +1085,157 @@ export function createDashboardView() {
                 </table>
               </div>
             </div>
+          </section>
+        `
+            : ''
+        }
 
-            <div class="stack-sm">
-              <div class="row-between">
-                <h3 class="section-heading" style="margin:0;">🗺️ Expense Treemap (หมวดหมู่หลัก › หมวดหมู่ย่อย › รายละเอียดบิล)</h3>
-                <select id="treemap-main-filter" class="select" style="width:auto; min-width:190px;">
-                  <option value="ALL">ทุกหมวดหมู่รายจ่าย</option>
-                  ${expMainCats.map((m) => `<option value="${escapeHtml(m)}" ${local.treemapMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                </select>
+        <!-- #10 Deep Drill-Down Explorer (Treemap + Periodic Bar Explorer) -->
+        ${
+          isVisible('deep_drilldown')
+            ? `
+          <section id="dash-chart-deep_drilldown" class="card stack-md">
+            <div class="card-header" style="margin-bottom:0;">
+              <div>
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span class="badge badge-savings">กราฟ #10</span>
+                  <h2 class="card-title">🗺️ Deep Explorer (แผนผัง Treemap เจาะลึกถึงบิล & กราฟแท่งกรองตามช่วงเวลา)</h2>
+                </div>
+                <p class="card-subtitle">ซูมดูตั้งแต่หมวดหลักลงไปถึงโน้ตบิล หรือกรองแนวโน้มรายวัน/สัปดาห์/เดือน/ปี แบบละเอียด</p>
               </div>
-              <div id="chart-expense-treemap" class="chart-box chart-box-lg"></div>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div class="segmented" id="drill-tab-seg">
+                  <button type="button" class="seg-btn ${local.drillTab === 'both' ? 'active' : ''}" data-dtab="both">แสดงคู่กัน</button>
+                  <button type="button" class="seg-btn ${local.drillTab === 'treemap' ? 'active' : ''}" data-dtab="treemap">🗺️ Treemap บิล</button>
+                  <button type="button" class="seg-btn ${local.drillTab === 'periodic' ? 'active' : ''}" data-dtab="periodic">🔎 กรองตามช่วงเวลา</button>
+                </div>
+                ${hideBtnHtml('deep_drilldown')}
+              </div>
             </div>
-          `
-          }
-        </section>
+            ${renderInlineComment(advisor.chartComments.deep_drilldown)}
+
+            ${
+              local.drillTab === 'both' || local.drillTab === 'treemap'
+                ? `
+              <div class="stack-sm">
+                <div class="row-between">
+                  <h3 class="section-heading" style="margin:0;">🗺️ Expense Treemap (หมวดหมู่หลัก › หมวดหมู่ย่อย › รายละเอียดบิล)</h3>
+                  <select id="treemap-main-filter" class="select" style="width:auto; min-width:190px;">
+                    <option value="ALL">ทุกหมวดหมู่รายจ่าย</option>
+                    ${expMainCats.map((m) => `<option value="${escapeHtml(m)}" ${local.treemapMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                  </select>
+                </div>
+                ${
+                  metrics.expenseRows.length === 0
+                    ? `<div class="empty-state">ไม่มีข้อมูลรายจ่ายสำหรับแสดง Treemap</div>`
+                    : `<div id="chart-expense-treemap" class="chart-box chart-box-lg"></div>`
+                }
+              </div>
+            `
+                : ''
+            }
+
+            ${
+              local.drillTab === 'both' || local.drillTab === 'periodic'
+                ? `
+              <div class="stack-sm" style="${local.drillTab === 'both' ? 'padding-top:8px; border-top:1px solid var(--border-subtle);' : ''}">
+                <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+                  <h3 class="section-heading" style="margin:0;">🔎 Periodic Bar Explorer (กรองรายวัน / สัปดาห์ / เดือน / ปี)</h3>
+                  <div class="segmented" id="bar-period-seg">
+                    <button type="button" class="seg-btn ${local.period === 'daily' ? 'active' : ''}" data-period="daily">รายวัน</button>
+                    <button type="button" class="seg-btn ${local.period === 'weekly' ? 'active' : ''}" data-period="weekly">รายสัปดาห์</button>
+                    <button type="button" class="seg-btn ${local.period === 'monthly' ? 'active' : ''}" data-period="monthly">รายเดือน</button>
+                    <button type="button" class="seg-btn ${local.period === 'yearly' ? 'active' : ''}" data-period="yearly">รายปี</button>
+                  </div>
+                </div>
+                <div class="grid-4">
+                  <div class="form-group">
+                    <label class="form-label" for="bar-type-filter">กรองประเภท</label>
+                    <select id="bar-type-filter" class="select">
+                      <option value="ALL">ทั้งหมด</option>
+                      ${cleanTypes.map((t) => `<option value="${escapeHtml(t)}" ${local.barTypeFilter === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="bar-main-filter">กรองหมวดหมู่หลัก</label>
+                    <select id="bar-main-filter" class="select">
+                      <option value="ALL">ทั้งหมด</option>
+                      ${barMainOptions.map((m) => `<option value="${escapeHtml(m)}" ${local.barMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="bar-sub-filter">กรองหมวดหมู่ย่อย</label>
+                    <select id="bar-sub-filter" class="select">
+                      <option value="ALL">ทั้งหมด</option>
+                      ${barSubOptions.map((s) => `<option value="${escapeHtml(s)}" ${local.barSubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" for="bar-color-dim">แยกสีแท่งตาม</label>
+                    <select id="bar-color-dim" class="select">
+                      <option value="type" ${local.barColorDim === 'type' ? 'selected' : ''}>ประเภทรายการ</option>
+                      <option value="mainCat" ${local.barColorDim === 'mainCat' ? 'selected' : ''}>หมวดหมู่หลัก</option>
+                      <option value="subCat" ${local.barColorDim === 'subCat' ? 'selected' : ''}>หมวดหมู่ย่อย</option>
+                    </select>
+                  </div>
+                </div>
+                <div id="chart-periodic-bar" class="chart-box"></div>
+              </div>
+            `
+                : ''
+            }
+          </section>
+        `
+            : ''
+        }
       </div>
     `;
 
-    // Render ECharts visualizations
-    renderCycleComparisonChart(container.querySelector('#chart-cycle-compare'), cycleComparison);
-    renderPeriodicBarChart(container.querySelector('#chart-periodic-bar'), barFiltered, local.period, local.barColorDim);
-    if (metrics.expenseRows.length > 0) {
+    // Mount visible ECharts instances
+    if (isVisible('daily_cashflow') && dailyCashflow.length > 0) {
+      renderDailyCashflowChart(
+        container.querySelector('#chart-daily-cashflow'),
+        dailyCashflow,
+        local.dailyBarMode,
+        local.dailySeriesOn
+      );
+    }
+    if (isVisible('cumulative_burn') && dailyCashflow.length > 0) {
+      renderCumulativeBurnChart(container.querySelector('#chart-cum-burn'), dailyCashflow);
+    }
+    if (isVisible('category_donut') && metrics.expenseRows.length > 0) {
       renderExpenseDonutAndHBar(
         container.querySelector('#chart-expense-donut'),
         container.querySelector('#chart-expense-hbar'),
         metrics.expenseRows,
         local.pieLevel
       );
-      renderExpenseTreemap(
-        container.querySelector('#chart-expense-treemap'),
-        metrics.expenseRows,
-        local.treemapMainFilter
-      );
+    }
+    if (isVisible('mom_category') && categoryDelta.hasPrevCycle && categoryDelta.categories.length > 0) {
+      renderMomCategoryChart(container.querySelector('#chart-mom-category'), categoryDelta);
+    }
+    if (isVisible('dow_pattern') && metrics.expenseRows.length > 0) {
+      renderDayOfWeekChart(container.querySelector('#chart-dow-pattern'), dowPattern);
+    }
+    if (isVisible('cycle_wealth')) {
+      renderCycleComparisonChart(container.querySelector('#chart-cycle-compare'), cycleComparison);
+    }
+    if (isVisible('deep_drilldown')) {
+      if ((local.drillTab === 'both' || local.drillTab === 'treemap') && metrics.expenseRows.length > 0) {
+        renderExpenseTreemap(
+          container.querySelector('#chart-expense-treemap'),
+          metrics.expenseRows,
+          local.treemapMainFilter
+        );
+      }
+      if (local.drillTab === 'both' || local.drillTab === 'periodic') {
+        renderPeriodicBarChart(
+          container.querySelector('#chart-periodic-bar'),
+          barFiltered,
+          local.period,
+          local.barColorDim
+        );
+      }
     }
 
     resizeHandler = () => {
@@ -602,13 +1245,97 @@ export function createDashboardView() {
     };
     window.addEventListener('resize', resizeHandler);
 
-    // Event bindings
+    // Handle pending smooth scroll & highlight when user clicks "เปิดดูกราฟ #N"
+    if (local.pendingScrollChartId) {
+      const targetId = local.pendingScrollChartId;
+      local.pendingScrollChartId = null;
+      requestAnimationFrame(() => {
+        const el = container.querySelector(`#dash-chart-${targetId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          el.classList.add('chart-card-flash');
+          setTimeout(() => el.classList.remove('chart-card-flash'), 2400);
+        }
+      });
+    }
+
+    // --- Event Bindings ---
     container.querySelector('#dash-cycle-select')?.addEventListener('change', (e) => {
       store.setSelectedCycleId(e.target.value);
     });
 
-    container.querySelector('#toggle-budget-view')?.addEventListener('change', (e) => {
-      local.budgetOpen = e.target.checked;
+    container.querySelector('#btn-toggle-advisor')?.addEventListener('click', () => {
+      local.advisorOpen = !local.advisorOpen;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-toggle-picker')?.addEventListener('click', () => {
+      local.pickerOpen = !local.pickerOpen;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-apply-recommended')?.addEventListener('click', () => {
+      store.setDashboardPreset('recommended', advisor.recommendedChartIds);
+      showToast(`เลือกแสดง ${advisor.recommendedChartIds.length} กราฟที่เหมาะกับแนวโน้มตอนนี้แล้ว`, 'success');
+    });
+
+    container.querySelector('#dash-preset-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn || btn.dataset.preset === 'custom') return;
+      store.setDashboardPreset(btn.dataset.preset, advisor.recommendedChartIds);
+    });
+
+    container.querySelectorAll('[data-toggle-chart]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.toggleChart;
+        if (activeChartIds.length <= 1 && activeChartIds.includes(cid)) {
+          showToast('ต้องเปิดแสดงอย่างน้อย 1 กราฟบนหน้า Dashboard', 'warning');
+          return;
+        }
+        store.toggleDashboardChart(cid, activeChartIds);
+      });
+    });
+
+    container.querySelectorAll('[data-hide-chart]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        store.toggleDashboardChart(btn.dataset.hideChart, activeChartIds);
+      });
+    });
+
+    container.querySelectorAll('[data-jump-chart]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.jumpChart;
+        local.pendingScrollChartId = cid;
+        if (!activeChartIds.includes(cid)) {
+          store.ensureDashboardChartVisible(cid, activeChartIds);
+        } else {
+          render(container, store.getState());
+        }
+      });
+    });
+
+    container.querySelector('#daily-bar-mode-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      local.dailyBarMode = btn.dataset.mode;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#daily-pillar-toggles')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pillar]');
+      if (!btn) return;
+      const key = btn.dataset.pillar;
+      local.dailySeriesOn[key] = !local.dailySeriesOn[key];
+      if (!Object.values(local.dailySeriesOn).some(Boolean)) {
+        local.dailySeriesOn[key] = true;
+      }
+      render(container, store.getState());
+    });
+
+    container.querySelector('#drill-tab-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      local.drillTab = btn.dataset.dtab;
       render(container, store.getState());
     });
 
@@ -662,7 +1389,10 @@ export function createDashboardView() {
       });
     });
     container.querySelector('#btn-budget-add')?.addEventListener('click', () => {
-      local.budgetDraft.push({ targetCategory: budgetOptions[0] || 'อาหาร/เครื่องดื่ม', budgetAmount: 3000 });
+      local.budgetDraft.push({
+        targetCategory: budgetOptions[0] || 'อาหาร/เครื่องดื่ม',
+        budgetAmount: 3000,
+      });
       render(container, store.getState());
     });
     container.querySelector('#btn-budget-save')?.addEventListener('click', async () => {
@@ -710,6 +1440,189 @@ export function createDashboardView() {
     container.querySelector('#treemap-main-filter')?.addEventListener('change', (e) => {
       local.treemapMainFilter = e.target.value;
       render(container, store.getState());
+    });
+  }
+
+  function renderDailyCashflowChart(el, dailySeries, mode, seriesOn) {
+    const tc = getThemeColors();
+    const stackKey = mode === 'stacked' ? 'cashflow' : undefined;
+    const radius = mode === 'stacked' ? [0, 0, 0, 0] : [5, 5, 0, 0];
+
+    const rawDefs = [
+      { key: 'income', name: '📥 รายรับ', color: '#16a34a' },
+      { key: 'expense', name: '💸 รายจ่าย', color: '#e0523c' },
+      { key: 'savings', name: '🐷 เงินออม', color: '#0284c7' },
+      { key: 'investment', name: '📈 เงินลงทุน', color: '#d97706' },
+    ].filter((d) => seriesOn[d.key]);
+
+    mountChart(el, 'dailyCashflow', {
+      color: rawDefs.map((d) => d.color),
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: tc.tooltipBg,
+        borderColor: tc.tooltipBorder,
+        textStyle: { color: tc.text },
+        valueFormatter: (v) => formatCurrency(v),
+      },
+      legend: { bottom: 0, textStyle: { color: tc.muted } },
+      grid: { top: 20, left: 60, right: 16, bottom: 48 },
+      xAxis: {
+        type: 'category',
+        data: dailySeries.map((d) => d.date.slice(5)),
+        axisLabel: { color: tc.muted },
+        axisLine: { lineStyle: { color: tc.gridLine } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: tc.muted },
+        splitLine: { lineStyle: { color: tc.gridLine } },
+      },
+      series: rawDefs.map((def) => ({
+        name: def.name,
+        type: 'bar',
+        stack: stackKey,
+        barMaxWidth: 22,
+        itemStyle: { borderRadius: radius },
+        data: dailySeries.map((d) => d[def.key]),
+      })),
+    });
+  }
+
+  function renderCumulativeBurnChart(el, dailySeries) {
+    const tc = getThemeColors();
+    mountChart(el, 'cumBurn', {
+      color: ['#e0523c', '#0d9488'],
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: tc.tooltipBg,
+        borderColor: tc.tooltipBorder,
+        textStyle: { color: tc.text },
+        valueFormatter: (v) => formatCurrency(v),
+      },
+      legend: { bottom: 0, textStyle: { color: tc.muted } },
+      grid: { top: 18, left: 60, right: 16, bottom: 44 },
+      xAxis: {
+        type: 'category',
+        data: dailySeries.map((d) => d.date.slice(5)),
+        axisLabel: { color: tc.muted },
+        axisLine: { lineStyle: { color: tc.gridLine } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: tc.muted },
+        splitLine: { lineStyle: { color: tc.gridLine } },
+      },
+      series: [
+        {
+          name: '🔥 รายจ่ายสะสม',
+          type: 'line',
+          smooth: true,
+          areaStyle: { opacity: 0.16 },
+          data: dailySeries.map((d) => d.cumulativeExpense),
+        },
+        {
+          name: '💰 กระแสเงินสดสุทธิสะสม',
+          type: 'line',
+          smooth: true,
+          areaStyle: { opacity: 0.1 },
+          data: dailySeries.map((d) => d.cumulativeNet),
+        },
+      ],
+    });
+  }
+
+  function renderMomCategoryChart(el, categoryDelta) {
+    const tc = getThemeColors();
+    const cats = categoryDelta.categories.slice(0, 8);
+    mountChart(el, 'momCategory', {
+      color: ['#94a3b8', '#e0523c'],
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: tc.tooltipBg,
+        borderColor: tc.tooltipBorder,
+        textStyle: { color: tc.text },
+        valueFormatter: (v) => formatCurrency(v, 0),
+      },
+      legend: { bottom: 0, textStyle: { color: tc.muted } },
+      grid: { top: 18, left: 60, right: 16, bottom: 48 },
+      xAxis: {
+        type: 'category',
+        data: cats.map((c) => (c.mainCat.length > 14 ? c.mainCat.slice(0, 13) + '…' : c.mainCat)),
+        axisLabel: { color: tc.muted, interval: 0, rotate: cats.length > 4 ? 15 : 0 },
+        axisLine: { lineStyle: { color: tc.gridLine } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: tc.muted },
+        splitLine: { lineStyle: { color: tc.gridLine } },
+      },
+      series: [
+        {
+          name: `รอบก่อน (${categoryDelta.prevCycleName})`,
+          type: 'bar',
+          barMaxWidth: 22,
+          itemStyle: { borderRadius: [5, 5, 0, 0] },
+          data: cats.map((c) => c.previous),
+        },
+        {
+          name: 'รอบนี้',
+          type: 'bar',
+          barMaxWidth: 22,
+          itemStyle: { borderRadius: [5, 5, 0, 0] },
+          data: cats.map((c) => ({
+            value: c.current,
+            itemStyle: {
+              color: c.delta > 0 ? '#e0523c' : '#16a34a',
+              borderRadius: [5, 5, 0, 0],
+            },
+          })),
+        },
+      ],
+    });
+  }
+
+  function renderDayOfWeekChart(el, dowPattern) {
+    const tc = getThemeColors();
+    mountChart(el, 'dowPattern', {
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: tc.tooltipBg,
+        borderColor: tc.tooltipBorder,
+        textStyle: { color: tc.text },
+        formatter: (params) => {
+          const idx = params[0]?.dataIndex ?? 0;
+          const d = dowPattern.days[idx];
+          return `วัน${d.label}<br/>รวม: <strong>${formatCurrency(d.total)}</strong><br/>เฉลี่ย/วันที่มีจ่าย: ${formatCurrency(d.avgPerActiveDay)} (${d.count} รายการ)`;
+        },
+      },
+      grid: { top: 18, left: 56, right: 16, bottom: 32 },
+      xAxis: {
+        type: 'category',
+        data: dowPattern.days.map((d) => `วัน${d.label}`),
+        axisLabel: { color: tc.muted },
+        axisLine: { lineStyle: { color: tc.gridLine } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: tc.muted },
+        splitLine: { lineStyle: { color: tc.gridLine } },
+      },
+      series: [
+        {
+          type: 'bar',
+          barMaxWidth: 32,
+          data: dowPattern.days.map((d) => ({
+            value: d.total,
+            itemStyle: {
+              color: d.isWeekend ? '#e0523c' : '#0284c7',
+              borderRadius: [6, 6, 0, 0],
+            },
+          })),
+        },
+      ],
     });
   }
 
@@ -829,7 +1742,8 @@ export function createDashboardView() {
         backgroundColor: tc.tooltipBg,
         borderColor: tc.tooltipBorder,
         textStyle: { color: tc.text },
-        formatter: (p) => `${escapeHtml(p.name)}<br/><strong>${formatCurrency(p.value)}</strong> (${p.percent}%)`,
+        formatter: (p) =>
+          `${escapeHtml(p.name)}<br/><strong>${formatCurrency(p.value)}</strong> (${p.percent}%)`,
       },
       legend: { type: 'scroll', bottom: 0, textStyle: { color: tc.muted } },
       series: [
@@ -884,7 +1798,6 @@ export function createDashboardView() {
     const filtered =
       mainFilter === 'ALL' ? expenseRows : expenseRows.filter((r) => r.mainCat === mainFilter);
 
-    // Build hierarchy: MainCat -> SubCat -> Note
     const mainMap = new Map();
     for (const tx of filtered) {
       if (!mainMap.has(tx.mainCat)) mainMap.set(tx.mainCat, new Map());
@@ -913,7 +1826,10 @@ export function createDashboardView() {
         borderColor: tc.tooltipBorder,
         textStyle: { color: tc.text },
         formatter: (info) => {
-          const path = (info.treePathInfo || []).slice(1).map((p) => escapeHtml(p.name)).join(' › ');
+          const path = (info.treePathInfo || [])
+            .slice(1)
+            .map((p) => escapeHtml(p.name))
+            .join(' › ');
           return `${path || escapeHtml(info.name)}<br/><strong>${formatCurrency(info.value)}</strong>`;
         },
       },
@@ -928,8 +1844,14 @@ export function createDashboardView() {
           },
           levels: [
             { itemStyle: { borderColor: tc.tooltipBg, borderWidth: 3, gapWidth: 3 } },
-            { itemStyle: { borderColor: tc.tooltipBg, borderWidth: 2, gapWidth: 2 }, colorSaturation: [0.45, 0.72] },
-            { itemStyle: { borderColor: tc.tooltipBg, borderWidth: 1, gapWidth: 1 }, colorSaturation: [0.35, 0.6] },
+            {
+              itemStyle: { borderColor: tc.tooltipBg, borderWidth: 2, gapWidth: 2 },
+              colorSaturation: [0.45, 0.72],
+            },
+            {
+              itemStyle: { borderColor: tc.tooltipBg, borderWidth: 1, gapWidth: 1 },
+              colorSaturation: [0.35, 0.6],
+            },
           ],
           data: treeData,
         },

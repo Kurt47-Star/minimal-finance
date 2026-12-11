@@ -1,10 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DASHBOARD_CHART_CATALOG,
   DEFAULT_WALLETS,
+  analyzeSpendingTrendsAndRecommendations,
   calculateEmiSchedule,
   calculateSavingsMetrics,
+  computeCategoryDeltaVsPrevCycle,
+  computeDailyCashflowSeries,
   computeDashboardMetrics,
+  computeDayOfWeekPattern,
   computeGoalsSummary,
+  computeSpendingInsights,
   computeWalletBalances,
   evaluateBudgets,
   filterTransactionsByCycle,
@@ -17,7 +23,11 @@ import {
   parseBillMeta,
   prorateDiscount,
 } from '../js/services/billCodec.js';
-import { getSmartNoteSuggestions, getSortedCategories } from '../js/services/smartHelpers.js';
+import {
+  getQuickNoteSuggestionsWithStats,
+  getSmartNoteSuggestions,
+  getSortedCategories,
+} from '../js/services/smartHelpers.js';
 import { parseCleanDateTime, round2 } from '../js/services/formatters.js';
 
 describe('Date & Buddhist Era normalization', () => {
@@ -186,3 +196,119 @@ describe('Receivables Waive Matching, Budgets, Cycles, Goals & Smart Helpers', (
     expect(summary.unallocated).toBe(5000);
   });
 });
+
+describe('Daily 4-Pillar Cashflow, Day-of-Week Pattern & Spending Insights', () => {
+  it('builds chronological daily buckets across income, expense, savings, and investment', () => {
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-12-01 09:00:00', 'รายรับ', 'เงินเดือน', 30000, 'เงินเดือน', '🏦 กรุงไทย', ''],
+      ['2026-12-01 10:00:00', 'เงินออม', 'บริหารเงินออม: ฝากเงินเพิ่ม', 6000, 'ออม', '🏦 กรุงไทย', ''],
+      ['2026-12-02 10:00:00', 'เงินลงทุน', 'การลงทุน: ETF', 3000, 'DCA', '🏦 กรุงไทย', ''],
+      ['2026-12-02 12:00:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้', '📱 TrueMoney Wallet', ''],
+      ['2026-12-05 18:00:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้', '📱 TrueMoney Wallet', ''],
+      ['2026-12-05 19:00:00', 'รายจ่าย', 'อาหาร: มื้อหลัก', 400, 'ชาบู', '🏦 กรุงไทย', ''],
+    ]);
+
+    const daily = computeDailyCashflowSeries(txs);
+    expect(daily).toHaveLength(3);
+    expect(daily[0]).toMatchObject({ date: '2026-12-01', income: 30000, savings: 6000, expense: 0, cumulativeExpense: 0 });
+    expect(daily[1]).toMatchObject({ date: '2026-12-02', investment: 3000, expense: 65, cumulativeExpense: 65 });
+    expect(daily[2]).toMatchObject({ date: '2026-12-05', expense: 465, cumulativeExpense: 530 });
+
+    const metrics = computeDashboardMetrics(txs);
+    const dow = computeDayOfWeekPattern(metrics.expenseRows);
+    // 2026-12-05 is Saturday -> index 5 ('ส.')
+    expect(dow.peakDay.label).toBe('ส.');
+    expect(dow.weekendTotal).toBe(465);
+    expect(dow.weekdayTotal).toBe(65);
+
+    const insights = computeSpendingInsights(txs, metrics);
+    expect(insights.savingsRate).toBe(20);
+    expect(insights.investmentRate).toBe(10);
+    expect(insights.wealthRate).toBe(30);
+    expect(insights.topExpenses[0].amount).toBe(400);
+    expect(insights.topHabits[0]).toMatchObject({ label: 'ลาเต้', count: 2, total: 130 });
+    expect(insights.noSpendDays).toBe(3); // 5-day span (Dec 1..5), spent on 2 days
+  });
+});
+
+describe('Curated 10-Chart Catalog, Cycle-over-Cycle Delta & Smart Trend Advisor', () => {
+  it('exposes exactly 10 curated chart modules with 5 essential defaults', () => {
+    expect(DASHBOARD_CHART_CATALOG).toHaveLength(10);
+    expect(DASHBOARD_CHART_CATALOG.filter((c) => c.essential)).toHaveLength(5);
+    expect(DASHBOARD_CHART_CATALOG.map((c) => c.num)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('computes category delta against previous cycle and recommends matching charts with commentary', () => {
+    const cycles = [
+      { id: 'c-nov', name: 'November 2026', start: '2026-11-01 00:00:00', end: '2026-11-30 23:59:59', status: 'CLOSED' },
+      { id: 'c-dec', name: 'December 2026', start: '2026-12-01 00:00:00', end: '', status: 'ACTIVE' },
+    ];
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-11-01 09:00:00', 'รายรับ', 'เงินเดือน', 30000, '', '🏦 กรุงไทย', ''],
+      ['2026-11-10 12:00:00', 'รายจ่าย', 'อาหาร: มื้อหลัก', 400, 'ข้าว', '🏦 กรุงไทย', ''],
+      ['2026-12-01 09:00:00', 'รายรับ', 'เงินเดือน', 30000, '', '🏦 กรุงไทย', ''],
+      ['2026-12-02 08:30:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้เย็น', '📱 TrueMoney Wallet', ''],
+      ['2026-12-03 08:30:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้เย็น', '📱 TrueMoney Wallet', ''],
+      ['2026-12-04 08:30:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้เย็น', '📱 TrueMoney Wallet', ''],
+      ['2026-12-05 19:00:00', 'รายจ่าย', 'อาหาร: มื้อหลัก', 900, 'ชาบูวันเสาร์', '🏦 กรุงไทย', ''],
+    ]);
+
+    const selectedCycle = cycles[1];
+    const { cycleTransactions } = filterTransactionsByCycle(txs, selectedCycle);
+    const metrics = computeDashboardMetrics(cycleTransactions);
+    const insights = computeSpendingInsights(cycleTransactions, metrics);
+    const dowPattern = computeDayOfWeekPattern(metrics.expenseRows);
+    const dailyCashflow = computeDailyCashflowSeries(cycleTransactions);
+    const budgetCards = evaluateBudgets(metrics.expenseRows, [
+      { targetCategory: 'อาหาร', budgetAmount: 1000 },
+    ]);
+    const categoryDelta = computeCategoryDeltaVsPrevCycle(txs, cycles, selectedCycle);
+
+    expect(categoryDelta.hasPrevCycle).toBe(true);
+    expect(categoryDelta.prevCycleName).toBe('November 2026');
+    const foodDelta = categoryDelta.categories.find((c) => c.mainCat === 'อาหาร');
+    expect(foodDelta).toMatchObject({ previous: 400, current: 1095, delta: 695 });
+
+    const advisor = analyzeSpendingTrendsAndRecommendations({
+      selectedCycle,
+      metrics,
+      insights,
+      dowPattern,
+      budgetCards,
+      categoryDelta,
+      dailyCashflow,
+    });
+
+    expect(advisor.stageKey).toBe('early');
+    expect(advisor.recommendedChartIds).toContain('budget_tracker');
+    expect(advisor.recommendedChartIds).toContain('mom_category');
+    expect(advisor.recommendedChartIds).toContain('dow_pattern');
+    expect(advisor.recommendedChartIds).toContain('habits_and_spikes');
+    expect(advisor.recommendedChartIds).toContain('daily_cashflow');
+    expect(advisor.chartComments.budget_tracker.tone).toBe('danger');
+  });
+
+  it('ranks Quick Notes by frequency and merges newly learned custom notes immediately', () => {
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-12-01 08:00:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้เย็น', '📱 TrueMoney Wallet', ''],
+      ['2026-12-02 08:00:00', 'รายจ่าย', 'อาหาร: กาแฟ', 65, 'ลาเต้เย็น', '📱 TrueMoney Wallet', ''],
+      ['2026-12-03 08:00:00', 'รายจ่าย', 'อาหาร: กาแฟ', 55, 'อเมริกาโน่', '📱 TrueMoney Wallet', ''],
+    ]);
+    const learnedNotes = [
+      { mainCat: 'อาหาร', subCat: 'กาแฟ', note: 'มัทฉะลาเต้โอ๊ตมิลค์', count: 1, lastUsedMs: Date.now() },
+    ];
+
+    const ranked = getQuickNoteSuggestionsWithStats(txs, 'อาหาร', 'กาแฟ', {
+      learnedNotes,
+      limit: 5,
+    });
+    expect(ranked[0]).toMatchObject({ note: 'ลาเต้เย็น', count: 2, tier: 1 });
+    expect(ranked.some((r) => r.note === 'มัทฉะลาเต้โอ๊ตมิลค์' && r.isCustomLearned)).toBe(true);
+  });
+});
+
+
+

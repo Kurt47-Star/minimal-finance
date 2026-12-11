@@ -5,7 +5,11 @@
  */
 
 import { store } from '../state/store.js';
-import { SORT_MODES, getSmartNoteSuggestions, getSortedCategories } from '../services/smartHelpers.js';
+import {
+  SORT_MODES,
+  getQuickNoteSuggestionsWithStats,
+  getSortedCategories,
+} from '../services/smartHelpers.js';
 import { prorateDiscount } from '../services/billCodec.js';
 import { escapeHtml, formatCurrency, getNowBangkok, normalizeTimeStr, shiftDateStr } from '../services/formatters.js';
 import { createMultiItemState, renderMultiItemBuilder } from '../components/multiItemBuilder.js';
@@ -88,12 +92,38 @@ export function createTransactionView() {
       local.multiState = createMultiItemState(sortedMains, catSubMap);
     }
 
-    const noteSuggestions = getSmartNoteSuggestions(
+    const noteMainKey = isTransfer
+      ? 'โอนย้ายระหว่างกระเป๋า'
+      : isSavings
+      ? 'บริหารเงินออม'
+      : local.mainCat;
+    const noteSubKey = isTransfer
+      ? `เข้า ${local.toWallet}`
+      : isSavings
+      ? local.savingsAction
+      : local.subCat;
+
+    const noteSuggestions = getQuickNoteSuggestionsWithStats(
       state.transactions,
-      local.mainCat,
-      local.subCat,
-      10
+      noteMainKey,
+      noteSubKey,
+      { learnedNotes: state.learnedQuickNotes, limit: 10 }
     );
+    const knownNoteSet = new Set(noteSuggestions.map((s) => s.note.toLowerCase()));
+    const isNewCustomNote = (val) => {
+      const clean = String(val || '').trim();
+      return clean.length > 0 && !knownNoteSet.has(clean.toLowerCase());
+    };
+
+    const nowBkk = getNowBangkok();
+    const displayDate =
+      local.dateMode === 'yesterday'
+        ? shiftDateStr(nowBkk.dateStr, -1)
+        : local.dateMode === 'custom' && local.customDate
+        ? local.customDate
+        : nowBkk.dateStr;
+    const displayTime =
+      local.timeMode === 'custom' && local.customTime ? local.customTime : nowBkk.timeShort;
 
     const quickAddsHtml =
       state.quickAdds.length > 0
@@ -219,33 +249,25 @@ export function createTransactionView() {
                   : ''
               }
 
-              <!-- Date & Time Controls -->
+              <!-- Date & Time Controls (Directly visible & editable + 1-click shortcuts) -->
               <div class="grid-2">
                 <div class="form-group">
-                  <label class="form-label">วันที่ (Date)</label>
-                  <div class="segmented segmented-full" id="tx-date-seg">
-                    <button type="button" class="seg-btn ${local.dateMode === 'today' ? 'active' : ''}" data-dmode="today">วันนี้</button>
-                    <button type="button" class="seg-btn ${local.dateMode === 'yesterday' ? 'active' : ''}" data-dmode="yesterday">เมื่อวาน</button>
-                    <button type="button" class="seg-btn ${local.dateMode === 'custom' ? 'active' : ''}" data-dmode="custom">กำหนดเอง</button>
-                  </div>
-                  ${
-                    local.dateMode === 'custom'
-                      ? `<input id="tx-custom-date" type="date" class="input" style="margin-top:6px;" value="${escapeHtml(local.customDate)}" />`
-                      : ''
-                  }
+                  <label class="form-label" for="tx-custom-date">
+                    <span>📅 วันที่ทำรายการ (Date)</span>
+                    <span style="display:inline-flex; gap:4px;">
+                      <button type="button" class="chip" id="btn-date-today" style="padding:2px 8px; font-size:11px; ${local.dateMode === 'today' ? 'border-color:var(--accent-primary); color:var(--accent-primary);' : ''}">วันนี้</button>
+                      <button type="button" class="chip" id="btn-date-yesterday" style="padding:2px 8px; font-size:11px; ${local.dateMode === 'yesterday' ? 'border-color:var(--accent-primary); color:var(--accent-primary);' : ''}">เมื่อวาน</button>
+                    </span>
+                  </label>
+                  <input id="tx-custom-date" type="date" class="input mono" value="${escapeHtml(displayDate)}" />
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">เวลา (Time)</label>
-                  <div class="segmented segmented-full" id="tx-time-seg">
-                    <button type="button" class="seg-btn ${local.timeMode === 'now' ? 'active' : ''}" data-tmode="now">⏱️ ปัจจุบัน</button>
-                    <button type="button" class="seg-btn ${local.timeMode === 'custom' ? 'active' : ''}" data-tmode="custom">กำหนดเอง</button>
-                  </div>
-                  ${
-                    local.timeMode === 'custom'
-                      ? `<input id="tx-custom-time" type="time" class="input" style="margin-top:6px;" value="${escapeHtml(local.customTime)}" />`
-                      : ''
-                  }
+                  <label class="form-label" for="tx-custom-time">
+                    <span>⏰ เวลาที่ทำรายการ (Time)</span>
+                    <button type="button" class="chip" id="btn-time-now" style="padding:2px 8px; font-size:11px; ${local.timeMode === 'now' ? 'border-color:var(--accent-primary); color:var(--accent-primary);' : ''}">⏱️ ตอนนี้</button>
+                  </label>
+                  <input id="tx-custom-time" type="time" class="input mono" value="${escapeHtml(displayTime)}" />
                 </div>
               </div>
 
@@ -258,9 +280,33 @@ export function createTransactionView() {
                   <input id="tx-amount" type="number" step="0.01" min="0" class="input input-amount" placeholder="0.00" value="${escapeHtml(local.amount)}" />
                 </div>
                 <div id="goal-allocator-root"></div>
+                ${
+                  noteSuggestions.length > 0
+                    ? `
+                  <div class="form-group">
+                    <span class="form-label">⚡ Quick Notes (รายละเอียดที่ใช้บ่อย — คลิกเพื่อใส่ทันที)</span>
+                    <div class="chip-list" id="tx-note-chips">
+                      ${noteSuggestions
+                        .slice(0, 8)
+                        .map(
+                          (s) =>
+                            `<button type="button" class="chip ${local.note === s.note ? 'active' : ''}" data-note="${escapeHtml(s.note)}">${escapeHtml(s.note)} <span style="opacity:0.65; font-size:11px;">×${s.count}</span></button>`
+                        )
+                        .join('')}
+                    </div>
+                  </div>
+                `
+                    : ''
+                }
                 <div class="form-group">
                   <label class="form-label" for="tx-note">รายละเอียด (Note)</label>
-                  <input id="tx-note" type="text" class="input" placeholder="เช่น ออมฉุกเฉินประจำเดือน..." value="${escapeHtml(local.note)}" />
+                  <input id="tx-note" type="text" class="input" list="tx-note-datalist" placeholder="พิมพ์รายละเอียดใหม่ (ระบบจะจำไว้แนะนำในครั้งถัดไปอัตโนมัติ)..." value="${escapeHtml(local.note)}" />
+                  <datalist id="tx-note-datalist">
+                    ${noteSuggestions.map((s) => `<option value="${escapeHtml(s.note)}"></option>`).join('')}
+                  </datalist>
+                  <div id="tx-note-auto-hint" class="form-hint" style="color:var(--accent-primary); ${isNewCustomNote(local.note) ? '' : 'display:none;'}">
+                    ✨ รายละเอียดใหม่ — ระบบจะบันทึกเป็น Quick Note ให้อัตโนมัติเมื่อกดบันทึก เพื่อแสดงแนะนำในครั้งถัดไป
+                  </div>
                 </div>
               `
                   : local.entryStyle === 'multi'
@@ -295,14 +341,17 @@ export function createTransactionView() {
                 </div>
 
                 ${
-                  !isTransfer && noteSuggestions.length > 0
+                  noteSuggestions.length > 0
                     ? `
                   <div class="form-group">
-                    <span class="form-label">💡 คำแนะนำรายละเอียดอัจฉริยะ (Smart Notes)</span>
+                    <span class="form-label">⚡ Quick Notes (รายละเอียดที่ใช้บ่อยที่สุด — คลิกเลือกได้เลย)</span>
                     <div class="chip-list" id="tx-note-chips">
                       ${noteSuggestions
                         .slice(0, 8)
-                        .map((s) => `<button type="button" class="chip" data-note="${escapeHtml(s)}">${escapeHtml(s)}</button>`)
+                        .map(
+                          (s) =>
+                            `<button type="button" class="chip ${local.note === s.note ? 'active' : ''}" data-note="${escapeHtml(s.note)}" style="${local.note === s.note ? 'border-color:var(--accent-primary); background:var(--accent-primary-soft); color:var(--accent-primary);' : ''}">${escapeHtml(s.note)} <span style="opacity:0.65; font-size:11px;">×${s.count}</span></button>`
+                        )
                         .join('')}
                     </div>
                   </div>
@@ -312,10 +361,13 @@ export function createTransactionView() {
 
                 <div class="form-group">
                   <label class="form-label" for="tx-note">รายละเอียด (Note)</label>
-                  <input id="tx-note" type="text" class="input" list="tx-note-datalist" placeholder="พิมพ์รายละเอียด หรือคลิกเลือกจากคำแนะนำด้านบน..." value="${escapeHtml(local.note)}" />
+                  <input id="tx-note" type="text" class="input" list="tx-note-datalist" placeholder="คลิก Quick Note ด้านบน หรือพิมพ์รายละเอียดใหม่ (บันทึกจำให้อัตโนมัติ)..." value="${escapeHtml(local.note)}" />
                   <datalist id="tx-note-datalist">
-                    ${noteSuggestions.map((s) => `<option value="${escapeHtml(s)}"></option>`).join('')}
+                    ${noteSuggestions.map((s) => `<option value="${escapeHtml(s.note)}"></option>`).join('')}
                   </datalist>
+                  <div id="tx-note-auto-hint" class="form-hint" style="color:var(--accent-primary); ${isNewCustomNote(local.note) ? '' : 'display:none;'}">
+                    ✨ รายละเอียดใหม่ — ระบบจะบันทึกเป็น Quick Note ให้อัตโนมัติเมื่อกดบันทึก เพื่อแสดงแนะนำในครั้งถัดไป
+                  </div>
                 </div>
               `
               }
@@ -352,6 +404,7 @@ export function createTransactionView() {
       renderMultiItemBuilder(container.querySelector('#multi-item-root'), {
         state: local.multiState,
         transactions: state.transactions,
+        learnedQuickNotes: state.learnedQuickNotes,
         catSubMap,
         sortMode: state.categorySort,
         onChange: (needsFullRerender) => {
@@ -437,25 +490,31 @@ export function createTransactionView() {
       render(container, store.getState());
     });
 
-    container.querySelector('#tx-date-seg')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
-      if (!btn) return;
-      local.dateMode = btn.dataset.dmode;
+    container.querySelector('#btn-date-today')?.addEventListener('click', () => {
+      local.dateMode = 'today';
+      local.customDate = getNowBangkok().dateStr;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-date-yesterday')?.addEventListener('click', () => {
+      local.dateMode = 'yesterday';
+      local.customDate = shiftDateStr(getNowBangkok().dateStr, -1);
       render(container, store.getState());
     });
 
     container.querySelector('#tx-custom-date')?.addEventListener('change', (e) => {
+      local.dateMode = 'custom';
       local.customDate = e.target.value;
     });
 
-    container.querySelector('#tx-time-seg')?.addEventListener('click', (e) => {
-      const btn = e.target.closest('.seg-btn');
-      if (!btn) return;
-      local.timeMode = btn.dataset.tmode;
+    container.querySelector('#btn-time-now')?.addEventListener('click', () => {
+      local.timeMode = 'now';
+      local.customTime = getNowBangkok().timeShort;
       render(container, store.getState());
     });
 
     container.querySelector('#tx-custom-time')?.addEventListener('change', (e) => {
+      local.timeMode = 'custom';
       local.customTime = e.target.value;
     });
 
@@ -476,6 +535,10 @@ export function createTransactionView() {
 
     container.querySelector('#tx-note')?.addEventListener('input', (e) => {
       local.note = e.target.value;
+      const hint = container.querySelector('#tx-note-auto-hint');
+      if (hint) {
+        hint.style.display = isNewCustomNote(local.note) ? '' : 'none';
+      }
     });
 
     container.querySelector('#tx-note-chips')?.addEventListener('click', (e) => {
@@ -484,6 +547,8 @@ export function createTransactionView() {
       local.note = chip.dataset.note;
       const input = container.querySelector('#tx-note');
       if (input) input.value = local.note;
+      const hint = container.querySelector('#tx-note-auto-hint');
+      if (hint) hint.style.display = 'none';
     });
 
     container.querySelector('#btn-save-tx')?.addEventListener('click', async () => {
