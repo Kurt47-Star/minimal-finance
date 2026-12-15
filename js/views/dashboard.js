@@ -93,6 +93,9 @@ export function createDashboardView() {
     advisorOpen: true,
     pickerOpen: true,
     budgetDraft: null,
+    dailyViewBy: 'mainCat', // 'mainCat' | 'subCat' | 'pillars'
+    dailyMainFilter: 'ALL',
+    dailySubFilter: 'ALL',
     dailyBarMode: 'grouped', // 'grouped' | 'stacked'
     dailySeriesOn: { income: true, expense: true, savings: true, investment: true },
     period: 'daily', // 'daily' | 'weekly' | 'monthly' | 'yearly'
@@ -574,53 +577,116 @@ export function createDashboardView() {
              CURATED 10 SELECTABLE DASHBOARD CHARTS (#1 .. #10)
              ================================================================= -->
 
-        <!-- #1 Daily 4-Pillar Cashflow Bar Chart -->
+        <!-- #1 Daily Cashflow Bar Chart (Category Breakdown + 4-Pillar Cashflow) -->
         ${
           isVisible('daily_cashflow')
-            ? `
+            ? (() => {
+                const dailyExpRowsAll = metrics.expenseRows || [];
+                const dailyMainOpts = [...new Set(dailyExpRowsAll.map((r) => r.mainCat))].sort((a, b) =>
+                  a.localeCompare(b, 'th')
+                );
+                if (local.dailyMainFilter !== 'ALL' && !dailyMainOpts.includes(local.dailyMainFilter)) {
+                  local.dailyMainFilter = 'ALL';
+                }
+                const dailyAfterMain = dailyExpRowsAll.filter(
+                  (r) => local.dailyMainFilter === 'ALL' || r.mainCat === local.dailyMainFilter
+                );
+                const dailySubOpts = [...new Set(dailyAfterMain.map((r) => r.subCat))].sort((a, b) =>
+                  a.localeCompare(b, 'th')
+                );
+                if (local.dailySubFilter !== 'ALL' && !dailySubOpts.includes(local.dailySubFilter)) {
+                  local.dailySubFilter = 'ALL';
+                }
+                const dailyCatFiltered = dailyAfterMain.filter(
+                  (r) => local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter
+                );
+                const catTotal = round2(dailyCatFiltered.reduce((s, r) => s + (Number(r.amount) || 0), 0));
+                const catDays = new Set(dailyCatFiltered.map((r) => String(r.dateOnly || r.date).slice(0, 10))).size;
+                const catAvgPerDay = catDays > 0 ? round2(catTotal / catDays) : 0;
+
+                const isCatView = local.dailyViewBy !== 'pillars';
+                const hasData = isCatView ? dailyCatFiltered.length > 0 : dailyCashflow.length > 0;
+
+                return `
           <section id="dash-chart-daily_cashflow" class="card stack-sm">
             <div class="card-header" style="margin-bottom:0;">
               <div>
                 <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                   <span class="badge badge-savings">กราฟ #1</span>
-                  <h2 class="card-title">📊 Daily Cashflow 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)</h2>
+                  <h2 class="card-title">📊 Daily Cashflow รายวัน (ดูแยกหมวดหมู่ได้ทันที / 4 เสา)</h2>
                 </div>
-                <p class="card-subtitle">เห็นทุกความเคลื่อนไหวของเงินรายวัน พร้อมปุ่มปิด/เปิดแต่ละเสาเพื่อซูมดูสเกลรายจ่ายชัดๆ</p>
+                <p class="card-subtitle">เห็นทันทีว่าแต่ละวันใช้จ่ายหมวดไหนไปกี่บาท พร้อมยอดรวมบนหัวแท่ง หรือสลับดู 4 เสา (รับ/จ่าย/ออม/ลงทุน)</p>
               </div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <div class="segmented" id="daily-bar-mode-seg">
-                  <button type="button" class="seg-btn ${local.dailyBarMode === 'grouped' ? 'active' : ''}" data-mode="grouped">เทียบเคียง</button>
-                  <button type="button" class="seg-btn ${local.dailyBarMode === 'stacked' ? 'active' : ''}" data-mode="stacked">ซ้อนรวม</button>
+                <div class="segmented" id="daily-view-by-seg">
+                  <button type="button" class="seg-btn ${local.dailyViewBy === 'mainCat' ? 'active' : ''}" data-viewby="mainCat">🎨 หมวดหลัก</button>
+                  <button type="button" class="seg-btn ${local.dailyViewBy === 'subCat' ? 'active' : ''}" data-viewby="subCat">🔖 หมวดย่อย</button>
+                  <button type="button" class="seg-btn ${local.dailyViewBy === 'pillars' ? 'active' : ''}" data-viewby="pillars">📊 4 เสา</button>
                 </div>
                 ${hideBtnHtml('daily_cashflow')}
               </div>
             </div>
             ${renderInlineComment(advisor.chartComments.daily_cashflow)}
-            <div class="chip-list" id="daily-pillar-toggles">
-              ${dailyPillarChips
-                .map((p) => {
-                  const on = local.dailySeriesOn[p.key];
-                  return `
-                    <button
-                      type="button"
-                      class="chip"
-                      data-pillar="${p.key}"
-                      style="${on ? `border-color:${p.color}; color:var(--text-primary);` : 'opacity:0.45; border-style:dashed;'}"
-                    >
-                      <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${p.color}; margin-right:5px;"></span>
-                      ${p.label}
-                    </button>
-                  `;
-                })
-                .join('')}
-            </div>
+
             ${
-              dailyCashflow.length === 0
-                ? `<div class="empty-state">ไม่มีรายการกระแสเงินสดในรอบบัญชีที่เลือก</div>`
+              isCatView
+                ? `
+              <div class="grid-2">
+                <div class="form-group">
+                  <label class="form-label" for="daily-main-filter">🔎 กรองหมวดหมู่หลัก</label>
+                  <select id="daily-main-filter" class="select">
+                    <option value="ALL">ทุกหมวดหมู่หลัก</option>
+                    ${dailyMainOpts.map((m) => `<option value="${escapeHtml(m)}" ${local.dailyMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label class="form-label" for="daily-sub-filter">🔎 กรองหมวดหมู่ย่อย</label>
+                  <select id="daily-sub-filter" class="select">
+                    <option value="ALL">ทุกหมวดหมู่ย่อย</option>
+                    ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <div class="callout" style="padding:9px 13px; flex-direction:row; flex-wrap:wrap; align-items:center; justify-content:space-between;">
+                <span>💡 <strong>สรุปยอดรวมที่เลือก:</strong> ทั้งหมด <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> | เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)} / วัน</strong> (จาก ${catDays} วันที่มีรายจ่าย)</span>
+              </div>
+            `
+                : `
+              <div class="row-between" style="flex-wrap:wrap; gap:8px;">
+                <div class="chip-list" id="daily-pillar-toggles">
+                  ${dailyPillarChips
+                    .map((p) => {
+                      const on = local.dailySeriesOn[p.key];
+                      return `
+                        <button
+                          type="button"
+                          class="chip"
+                          data-pillar="${p.key}"
+                          style="${on ? `border-color:${p.color}; color:var(--text-primary);` : 'opacity:0.45; border-style:dashed;'}"
+                        >
+                          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${p.color}; margin-right:5px;"></span>
+                          ${p.label}
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                </div>
+                <div class="segmented" id="daily-bar-mode-seg">
+                  <button type="button" class="seg-btn ${local.dailyBarMode === 'grouped' ? 'active' : ''}" data-mode="grouped">เทียบเคียง</button>
+                  <button type="button" class="seg-btn ${local.dailyBarMode === 'stacked' ? 'active' : ''}" data-mode="stacked">ซ้อนรวม</button>
+                </div>
+              </div>
+            `
+            }
+
+            ${
+              !hasData
+                ? `<div class="empty-state">ไม่มีรายการที่ตรงกับตัวกรองในรอบบัญชีที่เลือก</div>`
                 : `<div id="chart-daily-cashflow" class="chart-box"></div>`
             }
           </section>
-        `
+        `;
+              })()
             : ''
         }
 
@@ -1192,13 +1258,30 @@ export function createDashboardView() {
     `;
 
     // Mount visible ECharts instances
-    if (isVisible('daily_cashflow') && dailyCashflow.length > 0) {
-      renderDailyCashflowChart(
-        container.querySelector('#chart-daily-cashflow'),
-        dailyCashflow,
-        local.dailyBarMode,
-        local.dailySeriesOn
-      );
+    if (isVisible('daily_cashflow')) {
+      const dailyChartEl = container.querySelector('#chart-daily-cashflow');
+      if (dailyChartEl) {
+        if (local.dailyViewBy === 'pillars') {
+          if (dailyCashflow.length > 0) {
+            renderDailyCashflowChart(
+              dailyChartEl,
+              dailyCashflow,
+              local.dailyBarMode,
+              local.dailySeriesOn,
+              metrics.expenseRows
+            );
+          }
+        } else {
+          const catFiltered = (metrics.expenseRows || []).filter(
+            (r) =>
+              (local.dailyMainFilter === 'ALL' || r.mainCat === local.dailyMainFilter) &&
+              (local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter)
+          );
+          if (catFiltered.length > 0) {
+            renderDailyCategoryBarChart(dailyChartEl, catFiltered, local.dailyViewBy);
+          }
+        }
+      }
     }
     if (isVisible('cumulative_burn') && dailyCashflow.length > 0) {
       renderCumulativeBurnChart(container.querySelector('#chart-cum-burn'), dailyCashflow);
@@ -1312,6 +1395,24 @@ export function createDashboardView() {
           render(container, store.getState());
         }
       });
+    });
+
+    container.querySelector('#daily-view-by-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.seg-btn');
+      if (!btn) return;
+      local.dailyViewBy = btn.dataset.viewby;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#daily-main-filter')?.addEventListener('change', (e) => {
+      local.dailyMainFilter = e.target.value;
+      local.dailySubFilter = 'ALL';
+      render(container, store.getState());
+    });
+
+    container.querySelector('#daily-sub-filter')?.addEventListener('change', (e) => {
+      local.dailySubFilter = e.target.value;
+      render(container, store.getState());
     });
 
     container.querySelector('#daily-bar-mode-seg')?.addEventListener('click', (e) => {
@@ -1443,10 +1544,136 @@ export function createDashboardView() {
     });
   }
 
-  function renderDailyCashflowChart(el, dailySeries, mode, seriesOn) {
+  function renderDailyCategoryBarChart(el, expenseRows, level) {
+    const tc = getThemeColors();
+    const datesSet = new Set();
+    const catTotals = new Map();
+    const matrix = new Map();
+    const dayTotals = new Map();
+
+    for (const tx of expenseRows) {
+      const d = String(tx.dateOnly || tx.date || '').slice(0, 10);
+      if (!d) continue;
+      const grp = level === 'subCat' ? `${tx.mainCat}: ${tx.subCat}` : tx.mainCat;
+      const amt = Number(tx.amount) || 0;
+      datesSet.add(d);
+      catTotals.set(grp, round2((catTotals.get(grp) || 0) + amt));
+      dayTotals.set(d, round2((dayTotals.get(d) || 0) + amt));
+      const key = `${d}||${grp}`;
+      matrix.set(key, round2((matrix.get(key) || 0) + amt));
+    }
+
+    const dates = [...datesSet].sort();
+    const groups = [...catTotals.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name);
+    const maxDayTotal = Math.max(1, ...dates.map((d) => dayTotals.get(d) || 0));
+
+    const barSeries = groups.map((g) => ({
+      name: g,
+      type: 'bar',
+      stack: 'dailyCat',
+      barMaxWidth: 44,
+      emphasis: { focus: 'series' },
+      label: {
+        show: true,
+        position: 'inside',
+        color: '#ffffff',
+        fontSize: 11,
+        fontWeight: 700,
+        formatter: (p) => {
+          const v = Number(p.value) || 0;
+          // Show inside label only when segment is tall enough to avoid overlap
+          if (v <= 0 || v / maxDayTotal < 0.085) return '';
+          return `฿${Math.round(v).toLocaleString('en-US')}`;
+        },
+      },
+      data: dates.map((d) => matrix.get(`${d}||${g}`) || 0),
+    }));
+
+    // Transparent cap series to render bold daily total on top of each stacked bar
+    barSeries.push({
+      name: '__total__',
+      type: 'bar',
+      stack: 'dailyCat',
+      barMaxWidth: 44,
+      silent: true,
+      tooltip: { show: false },
+      itemStyle: { color: 'transparent' },
+      label: {
+        show: true,
+        position: 'top',
+        distance: 6,
+        color: tc.text,
+        fontSize: 11.5,
+        fontWeight: 800,
+        formatter: (p) => {
+          const total = dayTotals.get(dates[p.dataIndex]) || 0;
+          return total > 0 ? `฿${Math.round(total).toLocaleString('en-US')}` : '';
+        },
+      },
+      data: dates.map(() => 0),
+    });
+
+    mountChart(el, 'dailyCashflow', {
+      color: CHART_PALETTE,
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: tc.tooltipBg,
+        borderColor: tc.tooltipBorder,
+        textStyle: { color: tc.text },
+        formatter: (params) => {
+          const idx = params[0]?.dataIndex ?? 0;
+          const dateStr = dates[idx] || '';
+          const total = dayTotals.get(dateStr) || 0;
+          const rows = params
+            .filter((p) => p.seriesName !== '__total__' && Number(p.value) > 0)
+            .sort((a, b) => Number(b.value) - Number(a.value))
+            .map(
+              (p) =>
+                `<div style="display:flex; justify-content:space-between; gap:14px;"><span>${p.marker}${escapeHtml(p.seriesName)}</span><strong>${formatCurrency(p.value)}</strong></div>`
+            )
+            .join('');
+          return `<div style="font-weight:700; margin-bottom:4px;">📅 ${escapeHtml(dateStr)} — รวม ${formatCurrency(total)}</div>${rows}`;
+        },
+      },
+      legend: {
+        type: 'scroll',
+        top: 0,
+        data: groups,
+        textStyle: { color: tc.muted },
+      },
+      grid: { top: 44, left: 60, right: 16, bottom: 32 },
+      xAxis: {
+        type: 'category',
+        data: dates.map((d) => d.slice(5)),
+        axisLabel: { color: tc.muted },
+        axisLine: { lineStyle: { color: tc.gridLine } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: tc.muted },
+        splitLine: { lineStyle: { color: tc.gridLine } },
+      },
+      series: barSeries,
+    });
+  }
+
+  function renderDailyCashflowChart(el, dailySeries, mode, seriesOn, expenseRows = []) {
     const tc = getThemeColors();
     const stackKey = mode === 'stacked' ? 'cashflow' : undefined;
     const radius = mode === 'stacked' ? [0, 0, 0, 0] : [5, 5, 0, 0];
+
+    // Pre-index daily expense category breakdown for rich hover tooltips
+    const dayCatMap = new Map();
+    for (const tx of expenseRows || []) {
+      const d = String(tx.dateOnly || tx.date || '').slice(0, 10);
+      if (!d) continue;
+      if (!dayCatMap.has(d)) dayCatMap.set(d, new Map());
+      const m = dayCatMap.get(d);
+      m.set(tx.mainCat, round2((m.get(tx.mainCat) || 0) + (Number(tx.amount) || 0)));
+    }
 
     const rawDefs = [
       { key: 'income', name: '📥 รายรับ', color: '#16a34a' },
@@ -1463,7 +1690,30 @@ export function createDashboardView() {
         backgroundColor: tc.tooltipBg,
         borderColor: tc.tooltipBorder,
         textStyle: { color: tc.text },
-        valueFormatter: (v) => formatCurrency(v),
+        formatter: (params) => {
+          const idx = params[0]?.dataIndex ?? 0;
+          const dateStr = dailySeries[idx]?.date || '';
+          const pillarLines = params
+            .filter((p) => Number(p.value) > 0)
+            .map(
+              (p) =>
+                `<div style="display:flex; justify-content:space-between; gap:14px;"><span>${p.marker}${escapeHtml(p.seriesName)}</span><strong>${formatCurrency(p.value)}</strong></div>`
+            )
+            .join('');
+          const cats = dayCatMap.get(dateStr);
+          let catHtml = '';
+          if (cats && cats.size > 0) {
+            const topCats = [...cats.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .map(
+                ([c, v]) =>
+                  `<div style="display:flex; justify-content:space-between; gap:14px; font-size:12px; opacity:0.88;"><span>• ${escapeHtml(c)}</span><span>${formatCurrency(v)}</span></div>`
+              )
+              .join('');
+            catHtml = `<div style="margin-top:6px; padding-top:5px; border-top:1px dashed ${tc.tooltipBorder};"><div style="font-size:11.5px; opacity:0.75; margin-bottom:2px;">รายละเอียดหมวดรายจ่ายวันนี้:</div>${topCats}</div>`;
+          }
+          return `<div style="font-weight:700; margin-bottom:4px;">📅 ${escapeHtml(dateStr)}</div>${pillarLines}${catHtml}`;
+        },
       },
       legend: { bottom: 0, textStyle: { color: tc.muted } },
       grid: { top: 20, left: 60, right: 16, bottom: 48 },
