@@ -95,7 +95,7 @@ export function createDashboardView() {
     toolsOpen: false,
     budgetDraft: null,
     dailyViewBy: 'mainCat', // 'mainCat' | 'subCat' | 'pillars'
-    dailyMainFilter: 'ALL',
+    dailyExcludedMainCats: new Set(),
     dailySubFilter: 'ALL',
     dailyBarMode: 'grouped', // 'grouped' | 'stacked'
     dailySeriesOn: { income: true, expense: true, savings: true, investment: true },
@@ -586,14 +586,18 @@ export function createDashboardView() {
           isVisible('daily_cashflow')
             ? (() => {
                 const dailyExpRowsAll = metrics.expenseRows || [];
-                const dailyMainOpts = [...new Set(dailyExpRowsAll.map((r) => r.mainCat))].sort((a, b) =>
-                  a.localeCompare(b, 'th')
-                );
-                if (local.dailyMainFilter !== 'ALL' && !dailyMainOpts.includes(local.dailyMainFilter)) {
-                  local.dailyMainFilter = 'ALL';
+                const mainTotalsMap = new Map();
+                for (const r of dailyExpRowsAll) {
+                  mainTotalsMap.set(r.mainCat, round2((mainTotalsMap.get(r.mainCat) || 0) + (Number(r.amount) || 0)));
                 }
+                const dailyMainRanked = [...mainTotalsMap.entries()].sort((a, b) => b[1] - a[1]);
+                const validMainSet = new Set(dailyMainRanked.map(([m]) => m));
+                for (const ex of [...local.dailyExcludedMainCats]) {
+                  if (!validMainSet.has(ex)) local.dailyExcludedMainCats.delete(ex);
+                }
+
                 const dailyAfterMain = dailyExpRowsAll.filter(
-                  (r) => local.dailyMainFilter === 'ALL' || r.mainCat === local.dailyMainFilter
+                  (r) => !local.dailyExcludedMainCats.has(r.mainCat)
                 );
                 const dailySubOpts = [...new Set(dailyAfterMain.map((r) => r.subCat))].sort((a, b) =>
                   a.localeCompare(b, 'th')
@@ -604,7 +608,11 @@ export function createDashboardView() {
                 const dailyCatFiltered = dailyAfterMain.filter(
                   (r) => local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter
                 );
+
+                const allCatTotal = round2(dailyExpRowsAll.reduce((s, r) => s + (Number(r.amount) || 0), 0));
                 const catTotal = round2(dailyCatFiltered.reduce((s, r) => s + (Number(r.amount) || 0), 0));
+                const excludedCount = local.dailyExcludedMainCats.size;
+                const excludedAmount = round2(Math.max(0, allCatTotal - catTotal));
                 const catDays = new Set(dailyCatFiltered.map((r) => String(r.dateOnly || r.date).slice(0, 10))).size;
                 const catAvgPerDay = catDays > 0 ? round2(catTotal / catDays) : 0;
 
@@ -619,7 +627,11 @@ export function createDashboardView() {
                 <p class="card-subtitle">
                   ${
                     isCatView
-                      ? `รวม <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)`
+                      ? `รวม <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)${
+                          excludedCount > 0
+                            ? ` • <span class="text-income">ตัดออก ${excludedCount} หมวด (-${formatCurrency(excludedAmount, 0)})</span>`
+                            : ''
+                        }`
                       : `กระแสเงินสดรายวัน 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)`
                   }
                 </p>
@@ -637,15 +649,44 @@ export function createDashboardView() {
             ${
               isCatView
                 ? `
-              <div class="row-wrap" style="gap:8px;">
-                <select id="daily-main-filter" class="select" aria-label="กรองหมวดหมู่หลัก" style="width:auto; min-width:170px; padding:6px 10px; font-size:13px;">
-                  <option value="ALL">ทุกหมวดหมู่หลัก</option>
-                  ${dailyMainOpts.map((m) => `<option value="${escapeHtml(m)}" ${local.dailyMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                </select>
-                <select id="daily-sub-filter" class="select" aria-label="กรองหมวดหมู่ย่อย" style="width:auto; min-width:170px; padding:6px 10px; font-size:13px;">
-                  <option value="ALL">ทุกหมวดหมู่ย่อย</option>
-                  ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
-                </select>
+              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                <div class="chip-list" id="daily-cat-toggles">
+                  ${dailyMainRanked
+                    .map(([m, amt], idx) => {
+                      const excluded = local.dailyExcludedMainCats.has(m);
+                      const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+                      return `
+                        <button
+                          type="button"
+                          class="chip"
+                          data-toggle-daily-cat="${escapeHtml(m)}"
+                          title="คลิกเพื่อ${excluded ? 'นำกลับเข้าคำนวณ' : 'ตัดหมวดนี้ออกชั่วคราว'}"
+                          style="${
+                            excluded
+                              ? 'opacity:0.42; border-style:dashed; text-decoration:line-through;'
+                              : `border-color:${color}; color:var(--text-primary);`
+                          }"
+                        >
+                          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${color}; margin-right:5px;"></span>
+                          ${escapeHtml(m)} <span class="mono" style="opacity:0.7; font-size:11px; margin-left:3px;">${formatCurrency(amt, 0)}</span>
+                        </button>
+                      `;
+                    })
+                    .join('')}
+                  ${
+                    excludedCount > 0
+                      ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-daily-cat-reset" style="padding:4px 9px; font-size:12px;">↺ แสดงครบทุกหมวด</button>`
+                      : ''
+                  }
+                </div>
+                ${
+                  dailySubOpts.length > 1
+                    ? `<select id="daily-sub-filter" class="select" aria-label="กรองหมวดหมู่ย่อย" style="width:auto; min-width:155px; padding:5px 10px; font-size:12.5px;">
+                        <option value="ALL">ทุกหมวดหมู่ย่อย</option>
+                        ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                      </select>`
+                    : ''
+                }
               </div>
             `
                 : `
@@ -1271,7 +1312,7 @@ export function createDashboardView() {
         } else {
           const catFiltered = (metrics.expenseRows || []).filter(
             (r) =>
-              (local.dailyMainFilter === 'ALL' || r.mainCat === local.dailyMainFilter) &&
+              !local.dailyExcludedMainCats.has(r.mainCat) &&
               (local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter)
           );
           if (catFiltered.length > 0) {
@@ -1421,8 +1462,21 @@ export function createDashboardView() {
       render(container, store.getState());
     });
 
-    container.querySelector('#daily-main-filter')?.addEventListener('change', (e) => {
-      local.dailyMainFilter = e.target.value;
+    container.querySelector('#daily-cat-toggles')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-toggle-daily-cat]');
+      if (!btn) return;
+      const cat = btn.dataset.toggleDailyCat;
+      if (local.dailyExcludedMainCats.has(cat)) {
+        local.dailyExcludedMainCats.delete(cat);
+      } else {
+        local.dailyExcludedMainCats.add(cat);
+      }
+      local.dailySubFilter = 'ALL';
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-daily-cat-reset')?.addEventListener('click', () => {
+      local.dailyExcludedMainCats.clear();
       local.dailySubFilter = 'ALL';
       render(container, store.getState());
     });
