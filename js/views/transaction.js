@@ -128,26 +128,18 @@ export function createTransactionView() {
     const quickAddsHtml =
       state.quickAdds.length > 0
         ? `
-      <div class="card card-compact">
-        <div class="row-between" style="margin-bottom:10px;">
-          <h2 class="card-title" style="font-size:14.5px;">⚡ Quick Add (บันทึกด่วน 1 คลิก)</h2>
-          <span class="form-hint">ตัดจาก ${escapeHtml(local.wallet)}</span>
-        </div>
-        <div class="quick-add-grid">
-          ${state.quickAdds
-            .map(
-              (qa, idx) => `
-            <button type="button" class="quick-add-btn" data-qa-idx="${idx}" ${local.submitting ? 'disabled' : ''}>
-              <span class="qa-title">${escapeHtml(qa.label)}</span>
-              <span class="qa-meta">
-                <span>${escapeHtml(qa.type)}</span>
-                <strong class="mono">${formatCurrency(qa.amount, 0)}</strong>
-              </span>
-            </button>
-          `
-            )
-            .join('')}
-        </div>
+      <div class="quick-add-strip" aria-label="Quick Add">
+        <span style="font-size:12px; font-weight:700; color:var(--text-muted); white-space:nowrap;">⚡ บันทึกด่วน:</span>
+        ${state.quickAdds
+          .map(
+            (qa, idx) => `
+          <button type="button" class="quick-add-pill quick-add-btn" data-qa-idx="${idx}" ${local.submitting ? 'disabled' : ''} title="${escapeHtml(qa.category)} • ตัดจาก ${escapeHtml(local.wallet)}">
+            <span>${escapeHtml(qa.label)}</span>
+            <span class="qa-amt mono">${formatCurrency(qa.amount, 0)}</span>
+          </button>
+        `
+          )
+          .join('')}
       </div>
     `
         : '';
@@ -158,38 +150,44 @@ export function createTransactionView() {
           ${quickAddsHtml}
 
           <section class="card" aria-label="New Transaction Form">
-            <div class="card-header">
-              <div>
-                <h1 class="card-title" style="font-size:18px;">✨ บันทึกรายการใหม่ (New Transaction)</h1>
-                <p class="card-subtitle">รองรับรายรับ รายจ่าย โอนกระเป๋า เงินออม เงินลงทุน และบิลรวมหลายรายการพร้อมส่วนลดเฉลี่ย</p>
-              </div>
+            <div class="row-between" style="margin-bottom:14px;">
+              <h1 class="card-title" style="font-size:16.5px;">✨ บันทึกรายการใหม่</h1>
+              ${
+                !isTransfer && !isSavings
+                  ? `
+                <div class="segmented" id="tx-sort-seg" title="เรียงลำดับหมวดหมู่">
+                  ${SORT_MODES.map(
+                    (m) =>
+                      `<button type="button" class="seg-btn ${state.categorySort === m.id ? 'active' : ''}" data-sort="${m.id}" style="padding:4px 9px; font-size:12px;">${escapeHtml(m.label)}</button>`
+                  ).join('')}
+                </div>
+              `
+                  : ''
+              }
             </div>
 
             <div class="stack-md">
               <!-- Transaction Type -->
-              <div class="form-group">
-                <label class="form-label">ประเภทรายการ (Type)</label>
-                <div class="segmented segmented-full" id="tx-type-seg">
-                  ${TX_TYPES.map(
-                    (t) =>
-                      `<button type="button" class="seg-btn ${t.key === local.txTypeKey ? 'active' : ''}" data-type="${escapeHtml(t.key)}">${escapeHtml(t.label)}</button>`
-                  ).join('')}
-                </div>
+              <div class="segmented segmented-full" id="tx-type-seg">
+                ${TX_TYPES.map(
+                  (t) =>
+                    `<button type="button" class="seg-btn ${t.key === local.txTypeKey ? 'active' : ''}" data-type="${escapeHtml(t.key)}">${escapeHtml(t.label)}</button>`
+                ).join('')}
               </div>
 
-              <!-- Wallet(s) -->
+              <!-- Wallet(s) & Style -->
               ${
                 isTransfer
                   ? `
                 <div class="grid-2">
                   <div class="form-group">
-                    <label class="form-label" for="tx-from-wallet">โอนออกจาก (From Wallet)</label>
+                    <label class="form-label" for="tx-from-wallet">โอนออกจาก</label>
                     <select id="tx-from-wallet" class="select">
                       ${wallets.map((w) => `<option value="${escapeHtml(w)}" ${w === local.fromWallet ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('')}
                     </select>
                   </div>
                   <div class="form-group">
-                    <label class="form-label" for="tx-to-wallet">เข้ากระเป๋า (To Wallet)</label>
+                    <label class="form-label" for="tx-to-wallet">เข้ากระเป๋า</label>
                     <select id="tx-to-wallet" class="select">
                       ${toOptions.map((w) => `<option value="${escapeHtml(w)}" ${w === local.toWallet ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('')}
                     </select>
@@ -199,7 +197,7 @@ export function createTransactionView() {
                   : `
                 <div class="grid-2">
                   <div class="form-group">
-                    <label class="form-label" for="tx-wallet">กระเป๋าเงิน (Wallet)</label>
+                    <label class="form-label" for="tx-wallet">กระเป๋าเงิน</label>
                     <select id="tx-wallet" class="select">
                       ${wallets.map((w) => `<option value="${escapeHtml(w)}" ${w === local.wallet ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('')}
                     </select>
@@ -209,10 +207,10 @@ export function createTransactionView() {
                     supportsMulti
                       ? `
                     <div class="form-group">
-                      <label class="form-label">รูปแบบการบันทึก</label>
+                      <label class="form-label">รูปแบบ</label>
                       <div class="segmented segmented-full" id="tx-style-seg">
                         <button type="button" class="seg-btn ${local.entryStyle === 'single' ? 'active' : ''}" data-style="single">📝 รายการเดียว</button>
-                        <button type="button" class="seg-btn ${local.entryStyle === 'multi' ? 'active' : ''}" data-style="multi">🧾 หลายรายการ (1 บิล)</button>
+                        <button type="button" class="seg-btn ${local.entryStyle === 'multi' ? 'active' : ''}" data-style="multi">🧾 หลายรายการ</button>
                       </div>
                     </div>
                   `
@@ -230,23 +228,6 @@ export function createTransactionView() {
                   }
                 </div>
               `
-              }
-
-              <!-- Category Sorting Control (persisted across reloads) -->
-              ${
-                !isTransfer && !isSavings
-                  ? `
-                <div class="row-between" style="padding:8px 12px; background:var(--bg-surface-subtle); border-radius:10px;">
-                  <span style="font-size:12.5px; font-weight:600; color:var(--text-secondary);">🔀 เรียงหมวดหมู่ตาม:</span>
-                  <div class="segmented" id="tx-sort-seg">
-                    ${SORT_MODES.map(
-                      (m) =>
-                        `<button type="button" class="seg-btn ${state.categorySort === m.id ? 'active' : ''}" data-sort="${m.id}">${escapeHtml(m.label)}</button>`
-                    ).join('')}
-                  </div>
-                </div>
-              `
-                  : ''
               }
 
               <!-- Date & Time Controls (Directly visible & editable + 1-click shortcuts) -->

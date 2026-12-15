@@ -90,8 +90,9 @@ export function createDashboardView() {
   let resizeHandler = null;
 
   const local = {
-    advisorOpen: true,
-    pickerOpen: true,
+    advisorOpen: false,
+    pickerOpen: false,
+    toolsOpen: false,
     budgetDraft: null,
     dailyViewBy: 'mainCat', // 'mainCat' | 'subCat' | 'pillars'
     dailyMainFilter: 'ALL',
@@ -320,189 +321,184 @@ export function createDashboardView() {
     ];
 
     container.innerHTML = `
-      <div class="stack-lg">
-        <!-- Top Bar: Title + Cycle Selector -->
-        <div class="card card-compact">
-          <div class="row-between">
-            <div>
-              <h1 class="card-title" style="font-size:19px;">📊 Dashboard & Smart Spending Analytics</h1>
-              <p class="card-subtitle">คัดสรร 10 กราฟสำคัญ เลือกเปิด-ปิดได้ตามต้องการ พร้อมผู้ช่วยวิเคราะห์แนวโน้มและแนะนำกราฟอัตโนมัติ</p>
-            </div>
-            <div class="row-wrap" style="min-width:260px;">
-              <label for="dash-cycle-select" class="sr-only">เลือกรอบบัญชี</label>
-              <select id="dash-cycle-select" class="select" style="min-width:260px;">
-                ${cyclesDesc
-                  .map((c) => {
-                    const label =
-                      c.status === 'ACTIVE'
-                        ? `🟢 ${c.name} (เริ่ม ${c.start.slice(0, 10)})`
-                        : `📅 ${c.name} (${c.start.slice(0, 10)} - ${c.end.slice(0, 10)})`;
-                    return `<option value="${escapeHtml(c.id)}" ${selectedCycle.id === c.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-                  })
-                  .join('')}
-                <option value="ALL_TIME" ${selectedCycle.id === 'ALL_TIME' ? 'selected' : ''}>🌟 แสดงข้อมูลทั้งหมด (All Time)</option>
-              </select>
-            </div>
+      <div class="stack-md">
+        <!-- Layer 1: Calm Command Bar (Cycle Selector + On-Demand Drawer Pills) -->
+        <div class="dash-command-bar">
+          <div class="dash-command-left">
+            <label for="dash-cycle-select" class="sr-only">เลือกรอบบัญชี</label>
+            <select id="dash-cycle-select" class="select" style="width:auto; min-width:240px; background:var(--bg-surface); font-weight:600;">
+              ${cyclesDesc
+                .map((c) => {
+                  const label =
+                    c.status === 'ACTIVE'
+                      ? `🟢 ${c.name} (เริ่ม ${c.start.slice(0, 10)})`
+                      : `📅 ${c.name} (${c.start.slice(0, 10)} - ${c.end.slice(0, 10)})`;
+                  return `<option value="${escapeHtml(c.id)}" ${selectedCycle.id === c.id ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+                })
+                .join('')}
+              <option value="ALL_TIME" ${selectedCycle.id === 'ALL_TIME' ? 'selected' : ''}>🌟 แสดงข้อมูลทั้งหมด (All Time)</option>
+            </select>
+          </div>
+
+          <div class="dash-command-actions">
+            <button type="button" id="btn-toggle-advisor" class="drawer-pill ${local.advisorOpen ? 'active' : ''}">
+              🧠 Insight (${advisor.recommendations.length})
+            </button>
+            <button type="button" id="btn-toggle-picker" class="drawer-pill ${local.pickerOpen ? 'active' : ''}">
+              🎛️ กราฟ (${activeChartIds.length}/10)
+            </button>
+            <button type="button" id="btn-toggle-tools" class="drawer-pill ${local.toolsOpen ? 'active' : ''}">
+              ⚙️ จัดการรอบ & ยอดเงิน
+            </button>
           </div>
         </div>
 
-        <!-- 5 KPI Metric Cards -->
-        <section class="grid-5" aria-label="Key Metrics">
-          <div class="metric-card">
-            <div class="metric-label"><span>Net Wealth (ณ รอบนี้)</span></div>
-            <div class="metric-value ${cycleNetWealth < 0 ? 'text-danger' : ''}">${formatCurrency(cycleNetWealth, 0)}</div>
-            <div class="metric-foot">รวมทุกกระเป๋าเงิน</div>
+        <!-- Layer 2: Unified Financial Overview Hero (4 KPIs + Health Micro-strip in 1 calm surface) -->
+        <section class="overview-hero" aria-label="Cycle Financial Overview">
+          <div class="overview-kpi-row">
+            <div class="overview-kpi-cell">
+              <div class="metric-label"><span>รายรับ (Income)</span><span class="text-income">↗</span></div>
+              <div class="metric-value text-income">${formatCurrency(metrics.income, 0)}</div>
+              <div class="metric-foot">รอบที่เลือก</div>
+            </div>
+            <div class="overview-kpi-cell">
+              <div class="metric-label"><span>รายจ่าย (Expenses)</span><span class="text-expense">↘</span></div>
+              <div class="metric-value text-expense">${formatCurrency(metrics.expenses, 0)}</div>
+              <div class="metric-foot">${metrics.expenseRows.length} รายการ • ${insights.expenseRate.toFixed(0)}% ของรายรับ</div>
+            </div>
+            <div class="overview-kpi-cell">
+              <div class="metric-label"><span>เงินออม (Savings)</span><span class="text-savings">🐷</span></div>
+              <div class="metric-value text-savings">${formatCurrency(metrics.savingsFlow, 0)}</div>
+              <div class="metric-foot">คลังรวม ${formatCurrency(state.savingsMetrics.netFlow, 0)}${state.savingsMetrics.outstandingLoan > 0 ? ` • กู้ ${formatCurrency(state.savingsMetrics.outstandingLoan, 0)}` : ''}</div>
+            </div>
+            <div class="overview-kpi-cell">
+              <div class="metric-label"><span>เงินลงทุน (Investments)</span><span class="text-invest">📈</span></div>
+              <div class="metric-value text-invest">${formatCurrency(metrics.investments, 0)}</div>
+              <div class="metric-foot">${insights.investmentRate.toFixed(1)}% ของรายรับ</div>
+            </div>
           </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>Income (รายรับ)</span><span class="text-income">↗</span></div>
-            <div class="metric-value text-income">${formatCurrency(metrics.income, 0)}</div>
-            <div class="metric-foot">รอบบัญชีที่เลือก</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>Expenses (รายจ่าย)</span><span class="text-expense">↘</span></div>
-            <div class="metric-value text-expense">${formatCurrency(metrics.expenses, 0)}</div>
-            <div class="metric-foot">${metrics.expenseRows.length} รายการ (${insights.expenseRate.toFixed(1)}% ของรายรับ)</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>Savings (เงินออม)</span><span class="text-savings">🐷</span></div>
-            <div class="metric-value text-savings">${formatCurrency(metrics.savingsFlow, 0)}</div>
-            <div class="metric-foot">คลังรวม ${formatCurrency(state.savingsMetrics.netFlow, 0)}${state.savingsMetrics.outstandingLoan > 0 ? ` • กู้ค้าง ${formatCurrency(state.savingsMetrics.outstandingLoan, 0)}` : ''}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>Investments (ลงทุน)</span><span class="text-invest">📈</span></div>
-            <div class="metric-value text-invest">${formatCurrency(metrics.investments, 0)}</div>
-            <div class="metric-foot">${insights.investmentRate.toFixed(1)}% ของรายรับ</div>
+
+          <div class="overview-health-strip">
+            <span class="health-stat">💪 ออม+ลงทุน <strong>${insights.wealthRate.toFixed(1)}%</strong></span>
+            <span class="health-stat">🔥 เฉลี่ย <strong>${formatCurrency(insights.dailyBurnRate, 0)}/วัน</strong> (คาด 30 วัน ≈ ${formatCurrency(insights.projectedMonthlySpend, 0)})</span>
+            <span class="health-stat">🛡️ ไม่ใช้เงิน <strong>${insights.noSpendDays}/${insights.spanDays} วัน</strong></span>
+            <span class="health-stat">📅 จ่ายหนักสุด <strong>วัน${escapeHtml(dowPattern.peakDay?.label || '-')}</strong> (${formatCurrency(dowPattern.peakDay?.total || 0, 0)})</span>
           </div>
         </section>
 
-        <!-- Financial Health & Spending Velocity Strip -->
-        <section class="grid-4" aria-label="Financial Health & Spending Velocity">
-          <div class="metric-card">
-            <div class="metric-label"><span>💪 อัตราสร้างความมั่งคั่ง</span><span class="badge ${insights.wealthRate >= 20 ? 'badge-income' : 'badge-warning'}">${insights.wealthRate.toFixed(1)}%</span></div>
-            <div class="metric-value text-savings">${insights.savingsRate.toFixed(1)}% + ${insights.investmentRate.toFixed(1)}%</div>
-            <div class="metric-foot">ออม + ลงทุน เทียบรายรับ (เป้า ≥ 20%)</div>
+        <!-- Quiet 1-Line Insight Whisper (visible when Advisor drawer is closed) -->
+        ${
+          !local.advisorOpen
+            ? `
+          <div class="insight-whisper">
+            <span>🧠 <strong>${escapeHtml(advisor.timingBadge)}:</strong> ${escapeHtml(advisor.headline)}</span>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-whisper-open" style="color:var(--accent-primary);">ดูรายละเอียด & กราฟแนะนำ →</button>
           </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>🔥 อัตราใช้เงินเฉลี่ย/วัน</span></div>
-            <div class="metric-value text-expense">${formatCurrency(insights.dailyBurnRate, 0)}/วัน</div>
-            <div class="metric-foot">คาดการณ์ 30 วัน ≈ ${formatCurrency(insights.projectedMonthlySpend, 0)}</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>🛡️ No-Spend Days</span></div>
-            <div class="metric-value text-income">${insights.noSpendDays} วัน</div>
-            <div class="metric-foot">ไม่ใช้จ่ายเลยจากช่วง ${insights.spanDays} วัน (จ่าย ${insights.spendDaysCount} วัน)</div>
-          </div>
-          <div class="metric-card">
-            <div class="metric-label"><span>📅 วันใช้เงินหนักสุด</span><span class="badge badge-expense">วัน${escapeHtml(dowPattern.peakDay?.label || '-')}</span></div>
-            <div class="metric-value">${formatCurrency(dowPattern.peakDay?.total || 0, 0)}</div>
-            <div class="metric-foot">วันธรรมดาเฉลี่ย ${formatCurrency(dowPattern.weekdayAvg, 0)} vs สุดสัปดาห์ ${formatCurrency(dowPattern.weekendAvg, 0)}</div>
-          </div>
-        </section>
+        `
+            : ''
+        }
 
-        <!-- 🧠 Smart Spending Trend Advisor -->
-        <section class="advisor-panel" aria-label="Smart Spending Trend Advisor">
-          <div class="row-between" style="flex-wrap:wrap; gap:10px;">
-            <div style="display:flex; flex-direction:column; gap:4px;">
-              <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
-                <h2 class="card-title" style="font-size:16px;">🧠 ผู้ช่วยวิเคราะห์แนวโน้มตอนนี้ & กราฟที่แนะนำให้เปิดดู</h2>
-                <span class="badge badge-savings">${escapeHtml(advisor.timingBadge)}</span>
+        <!-- On-Demand Drawer A: Smart Spending Trend Advisor -->
+        ${
+          local.advisorOpen
+            ? `
+          <section class="advisor-panel" aria-label="Smart Spending Trend Advisor">
+            <div class="row-between" style="flex-wrap:wrap; gap:10px;">
+              <div style="display:flex; flex-direction:column; gap:4px;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                  <h2 class="card-title" style="font-size:15.5px;">🧠 วิเคราะห์แนวโน้มตอนนี้ & กราฟที่แนะนำ</h2>
+                  <span class="badge badge-savings">${escapeHtml(advisor.timingBadge)}</span>
+                </div>
+                <p style="font-size:13px; color:var(--text-muted); margin:0;">💡 ${escapeHtml(advisor.timingAdvice)}</p>
               </div>
-              <p style="font-size:13.5px; font-weight:600; color:var(--text-primary); margin:0;">${escapeHtml(advisor.headline)}</p>
-              <p style="font-size:12.5px; color:var(--text-muted); margin:0;">💡 ${escapeHtml(advisor.timingAdvice)}</p>
+              <div style="display:flex; gap:8px; align-items:center;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-apply-recommended">
+                  ✨ โฟกัสเฉพาะ ${advisor.recommendedChartIds.length} กราฟที่แนะนำ
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-close-advisor">ปิด ✕</button>
+              </div>
             </div>
-            <div style="display:flex; gap:8px; align-items:center;">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-apply-recommended">
-                ✨ โฟกัสเฉพาะ ${advisor.recommendedChartIds.length} กราฟที่แนะนำตอนนี้
-              </button>
-              <button type="button" class="btn btn-sm" id="btn-toggle-advisor">
-                ${local.advisorOpen ? 'ย่อคำแนะนำ ▴' : `ดูคำแนะนำ (${advisor.recommendations.length}) ▾`}
-              </button>
-            </div>
-          </div>
 
-          ${
-            local.advisorOpen && advisor.recommendations.length > 0
-              ? `
-            <div class="advisor-rec-grid">
-              ${advisor.recommendations
-                .map((rec) => {
-                  const toneClass =
-                    rec.severity === 'danger'
-                      ? 'tone-danger'
-                      : rec.severity === 'warning'
-                      ? 'tone-warning'
-                      : rec.severity === 'good'
-                      ? 'tone-good'
-                      : '';
-                  const targetSpec = catalogById.get(rec.primaryChartId);
-                  return `
-                    <div class="advisor-rec-card ${toneClass}">
-                      <div style="display:flex; flex-direction:column; gap:5px;">
-                        <div style="font-size:13.5px; font-weight:700; color:var(--text-primary);">
-                          ${escapeHtml(rec.icon)} ${escapeHtml(rec.title)}
+            ${
+              advisor.recommendations.length > 0
+                ? `
+              <div class="advisor-rec-grid">
+                ${advisor.recommendations
+                  .map((rec) => {
+                    const toneClass =
+                      rec.severity === 'danger'
+                        ? 'tone-danger'
+                        : rec.severity === 'warning'
+                        ? 'tone-warning'
+                        : rec.severity === 'good'
+                        ? 'tone-good'
+                        : '';
+                    const targetSpec = catalogById.get(rec.primaryChartId);
+                    return `
+                      <div class="advisor-rec-card ${toneClass}">
+                        <div style="display:flex; flex-direction:column; gap:4px;">
+                          <div style="font-size:13.5px; font-weight:700; color:var(--text-primary);">
+                            ${escapeHtml(rec.icon)} ${escapeHtml(rec.title)}
+                          </div>
+                          <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">
+                            ${escapeHtml(rec.detail)}
+                          </div>
                         </div>
-                        <div style="font-size:12.5px; color:var(--text-secondary); line-height:1.45;">
-                          ${escapeHtml(rec.detail)}
+                        <div class="row-between" style="padding-top:4px;">
+                          <span class="badge badge-neutral">
+                            ${rec.chartIds.map((cid) => `#${catalogById.get(cid)?.num || ''}`).join(', ')}
+                          </span>
+                          <button
+                            type="button"
+                            class="btn btn-sm btn-jump-chart"
+                            data-jump-chart="${escapeHtml(rec.primaryChartId)}"
+                          >
+                            👁️ เปิดดูกราฟ #${targetSpec?.num || ''}
+                          </button>
                         </div>
                       </div>
-                      <div class="row-between" style="padding-top:4px;">
-                        <span class="badge badge-neutral">
-                          ${rec.chartIds.map((cid) => `#${catalogById.get(cid)?.num || ''}`).join(', ')}
-                        </span>
-                        <button
-                          type="button"
-                          class="btn btn-sm btn-jump-chart"
-                          data-jump-chart="${escapeHtml(rec.primaryChartId)}"
-                        >
-                          👁️ เปิดดูกราฟ #${targetSpec?.num || ''}
-                        </button>
-                      </div>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          `
-              : ''
-          }
-        </section>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            `
+                : ''
+            }
+          </section>
+        `
+            : ''
+        }
 
-        <!-- 🎛️ 10-Chart Selector Panel -->
-        <section class="card card-compact stack-sm" aria-label="Dashboard Chart Selector">
-          <div class="row-between" style="flex-wrap:wrap; gap:10px;">
-            <div>
+        <!-- On-Demand Drawer B: 10-Chart Selector -->
+        ${
+          local.pickerOpen
+            ? `
+          <section class="card card-compact stack-sm" aria-label="Dashboard Chart Selector">
+            <div class="row-between" style="flex-wrap:wrap; gap:10px;">
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                <h2 class="card-title" style="font-size:15px;">🎛️ เลือกรูปแบบกราฟที่ต้องการแสดง (คัดสรร 10 มุมมองสำคัญ)</h2>
-                <span class="badge badge-neutral">กำลังแสดง ${activeChartIds.length} / 10 กราฟ</span>
+                <h2 class="card-title" style="font-size:14.5px;">🎛️ เลือกรูปแบบกราฟที่แสดง (${activeChartIds.length}/10)</h2>
               </div>
-              <p class="card-subtitle">คลิกเลือกโหมดอัตโนมัติ หรือติ๊กเปิด-ปิดแต่ละกราฟด้านล่างได้อิสระ (ระบบจำค่าที่เลือกไว้ให้)</p>
-            </div>
-            <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
-              <div class="segmented" id="dash-preset-seg">
-                <button type="button" class="seg-btn ${state.dashPreset === 'recommended' ? 'active' : ''}" data-preset="recommended">
-                  ✨ แนะนำตอนนี้ (${advisor.recommendedChartIds.length})
-                </button>
-                <button type="button" class="seg-btn ${state.dashPreset === 'essential' ? 'active' : ''}" data-preset="essential">
-                  ⚡ กราฟหลัก (5)
-                </button>
-                <button type="button" class="seg-btn ${state.dashPreset === 'all' ? 'active' : ''}" data-preset="all">
-                  📊 แสดงครบทั้ง 10
-                </button>
-                ${
-                  state.dashPreset === 'custom'
-                    ? `<button type="button" class="seg-btn active" data-preset="custom">🎯 เลือกเอง (${activeChartIds.length})</button>`
-                    : ''
-                }
+              <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+                <div class="segmented" id="dash-preset-seg">
+                  <button type="button" class="seg-btn ${state.dashPreset === 'recommended' ? 'active' : ''}" data-preset="recommended">
+                    ✨ แนะนำ (${advisor.recommendedChartIds.length})
+                  </button>
+                  <button type="button" class="seg-btn ${state.dashPreset === 'essential' ? 'active' : ''}" data-preset="essential">
+                    ⚡ หลัก (5)
+                  </button>
+                  <button type="button" class="seg-btn ${state.dashPreset === 'all' ? 'active' : ''}" data-preset="all">
+                    📊 ทั้งหมด (10)
+                  </button>
+                  ${
+                    state.dashPreset === 'custom'
+                      ? `<button type="button" class="seg-btn active" data-preset="custom">🎯 เลือกเอง</button>`
+                      : ''
+                  }
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-close-picker">ปิด ✕</button>
               </div>
-              <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-picker">
-                ${local.pickerOpen ? 'ซ่อนตัวเลือก ▴' : 'เลือกกราฟเอง ▾'}
-              </button>
             </div>
-          </div>
 
-          ${
-            local.pickerOpen
-              ? `
             <div class="chart-picker-grid">
               ${DASHBOARD_CHART_CATALOG.map((c) => {
                 const on = isVisible(c.id);
@@ -515,22 +511,27 @@ export function createDashboardView() {
                     title="${escapeHtml(c.purpose)}"
                   >
                     <span class="chip-label">${on ? '✅' : '⬜'} ${escapeHtml(c.icon)} ${escapeHtml(c.shortLabel)}</span>
-                    ${rec ? `<span class="chart-rec-dot">💡 แนะนำ</span>` : ''}
+                    ${rec ? `<span class="chart-rec-dot">💡</span>` : ''}
                   </button>
                 `;
               }).join('')}
             </div>
-          `
-              : ''
-          }
-        </section>
+          </section>
+        `
+            : ''
+        }
 
-        <!-- Multi-Wallet Calibration + Cycle Control -->
-        <div class="grid-2">
-          <details class="expander">
-            <summary>⚖️ คาลิเบรทเงินจริงทุกกระเป๋า (Multi-Wallet Sync)</summary>
-            <div class="expander-body stack-sm">
-              <p class="form-hint">กรอกยอดเงินจริงที่เหลืออยู่ในแต่ละแอปตอนนี้ ระบบจะเพิ่มรายการ <code>ปรับยอดเพิ่ม/ลด</code> โดยไม่กระทบสถิติรายจ่าย</p>
+        <!-- On-Demand Drawer C: Multi-Wallet Calibration + Cycle Control -->
+        ${
+          local.toolsOpen
+            ? `
+          <div class="grid-2">
+            <section class="card card-compact stack-sm">
+              <div class="row-between">
+                <h2 class="card-title" style="font-size:14.5px;">⚖️ คาลิเบรทเงินจริงทุกกระเป๋า</h2>
+                <span class="form-hint">ณ รอบนี้: ${formatCurrency(cycleNetWealth, 0)}</span>
+              </div>
+              <p class="form-hint">กรอกยอดเงินจริงที่เหลืออยู่ในแต่ละแอป ระบบจะเพิ่มรายการปรับยอดโดยไม่กระทบสถิติรายจ่าย</p>
               <div class="grid-2">
                 ${state.wallets
                   .map(
@@ -543,21 +544,22 @@ export function createDashboardView() {
                       step="0.01"
                       class="input mono cal-wallet-inp"
                       data-wallet="${escapeHtml(w)}"
-                      placeholder="ยอดในระบบ: ${formatNumber(cycleWalletBalances[w] || 0)}"
+                      placeholder="ในระบบ: ${formatNumber(cycleWalletBalances[w] || 0)}"
                     />
                   </div>
                 `
                   )
                   .join('')}
               </div>
-              <button type="button" id="btn-calibrate-save" class="btn btn-warning">⚡ ปรับยอดจริงทุกกระเป๋า (1-Click Sync)</button>
-            </div>
-          </details>
+              <button type="button" id="btn-calibrate-save" class="btn btn-warning btn-sm">⚡ ปรับยอดจริงทุกกระเป๋า</button>
+            </section>
 
-          <details class="expander">
-            <summary>🔄 เปิดรอบบัญชีใหม่ & สั่งตัดรอบ (Cycle Control)</summary>
-            <div class="expander-body stack-sm">
-              <p class="form-hint">รอบปัจจุบัน: <strong>${escapeHtml(activeCycle?.name || 'ไม่มีรอบ ACTIVE')}</strong> — การเปิดรอบใหม่จะปิดรอบเดิมอัตโนมัติ</p>
+            <section class="card card-compact stack-sm">
+              <div class="row-between">
+                <h2 class="card-title" style="font-size:14.5px;">🔄 เปิดรอบบัญชีใหม่ & ตัดรอบ</h2>
+                <span class="badge badge-income">${escapeHtml(activeCycle?.name || 'ไม่มีรอบ ACTIVE')}</span>
+              </div>
+              <p class="form-hint">การเปิดรอบบัญชีใหม่จะปิดรอบเดิมให้อัตโนมัติ</p>
               <div class="grid-2">
                 <div class="form-group">
                   <label class="form-label" for="new-cycle-name">ชื่อรอบบัญชีใหม่</label>
@@ -568,13 +570,15 @@ export function createDashboardView() {
                   <input id="new-cycle-carry" class="input mono" type="number" step="0.01" value="0" />
                 </div>
               </div>
-              <button type="button" id="btn-create-cycle" class="btn btn-primary">🚀 ตัดรอบเก่า & เปิดรอบบัญชีใหม่</button>
-            </div>
-          </details>
-        </div>
+              <button type="button" id="btn-create-cycle" class="btn btn-primary btn-sm">🚀 ตัดรอบเก่า & เปิดรอบใหม่</button>
+            </section>
+          </div>
+        `
+            : ''
+        }
 
         <!-- =================================================================
-             CURATED 10 SELECTABLE DASHBOARD CHARTS (#1 .. #10)
+             LAYER 3: CURATED 10 SELECTABLE DASHBOARD CHARTS (#1 .. #10)
              ================================================================= -->
 
         <!-- #1 Daily Cashflow Bar Chart (Category Breakdown + 4-Pillar Cashflow) -->
@@ -611,11 +615,14 @@ export function createDashboardView() {
           <section id="dash-chart-daily_cashflow" class="card stack-sm">
             <div class="card-header" style="margin-bottom:0;">
               <div>
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span class="badge badge-savings">กราฟ #1</span>
-                  <h2 class="card-title">📊 Daily Cashflow รายวัน (ดูแยกหมวดหมู่ได้ทันที / 4 เสา)</h2>
-                </div>
-                <p class="card-subtitle">เห็นทันทีว่าแต่ละวันใช้จ่ายหมวดไหนไปกี่บาท พร้อมยอดรวมบนหัวแท่ง หรือสลับดู 4 เสา (รับ/จ่าย/ออม/ลงทุน)</p>
+                <h2 class="card-title">📊 Daily Cashflow</h2>
+                <p class="card-subtitle">
+                  ${
+                    isCatView
+                      ? `รวม <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)`
+                      : `กระแสเงินสดรายวัน 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)`
+                  }
+                </p>
               </div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                 <div class="segmented" id="daily-view-by-seg">
@@ -626,29 +633,19 @@ export function createDashboardView() {
                 ${hideBtnHtml('daily_cashflow')}
               </div>
             </div>
-            ${renderInlineComment(advisor.chartComments.daily_cashflow)}
 
             ${
               isCatView
                 ? `
-              <div class="grid-2">
-                <div class="form-group">
-                  <label class="form-label" for="daily-main-filter">🔎 กรองหมวดหมู่หลัก</label>
-                  <select id="daily-main-filter" class="select">
-                    <option value="ALL">ทุกหมวดหมู่หลัก</option>
-                    ${dailyMainOpts.map((m) => `<option value="${escapeHtml(m)}" ${local.dailyMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
-                  </select>
-                </div>
-                <div class="form-group">
-                  <label class="form-label" for="daily-sub-filter">🔎 กรองหมวดหมู่ย่อย</label>
-                  <select id="daily-sub-filter" class="select">
-                    <option value="ALL">ทุกหมวดหมู่ย่อย</option>
-                    ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
-                  </select>
-                </div>
-              </div>
-              <div class="callout" style="padding:9px 13px; flex-direction:row; flex-wrap:wrap; align-items:center; justify-content:space-between;">
-                <span>💡 <strong>สรุปยอดรวมที่เลือก:</strong> ทั้งหมด <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> | เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)} / วัน</strong> (จาก ${catDays} วันที่มีรายจ่าย)</span>
+              <div class="row-wrap" style="gap:8px;">
+                <select id="daily-main-filter" class="select" aria-label="กรองหมวดหมู่หลัก" style="width:auto; min-width:170px; padding:6px 10px; font-size:13px;">
+                  <option value="ALL">ทุกหมวดหมู่หลัก</option>
+                  ${dailyMainOpts.map((m) => `<option value="${escapeHtml(m)}" ${local.dailyMainFilter === m ? 'selected' : ''}>${escapeHtml(m)}</option>`).join('')}
+                </select>
+                <select id="daily-sub-filter" class="select" aria-label="กรองหมวดหมู่ย่อย" style="width:auto; min-width:170px; padding:6px 10px; font-size:13px;">
+                  <option value="ALL">ทุกหมวดหมู่ย่อย</option>
+                  ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
+                </select>
               </div>
             `
                 : `
@@ -1352,8 +1349,28 @@ export function createDashboardView() {
       render(container, store.getState());
     });
 
+    container.querySelector('#btn-whisper-open')?.addEventListener('click', () => {
+      local.advisorOpen = true;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-close-advisor')?.addEventListener('click', () => {
+      local.advisorOpen = false;
+      render(container, store.getState());
+    });
+
     container.querySelector('#btn-toggle-picker')?.addEventListener('click', () => {
       local.pickerOpen = !local.pickerOpen;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-close-picker')?.addEventListener('click', () => {
+      local.pickerOpen = false;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-toggle-tools')?.addEventListener('click', () => {
+      local.toolsOpen = !local.toolsOpen;
       render(container, store.getState());
     });
 

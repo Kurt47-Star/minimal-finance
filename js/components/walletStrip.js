@@ -1,5 +1,5 @@
 /**
- * Wallet Strip Component — displays balance cards for every configured wallet + Net Wealth.
+ * Wallet Strip Component — Unified, calm balance bar displaying all configured wallets + Net Wealth.
  */
 
 import { escapeHtml, formatCurrency } from '../services/formatters.js';
@@ -17,12 +17,12 @@ const WALLET_ACCENTS = [
 export function renderWalletStrip(container, wallets, balances, netWealth, subtitle = '') {
   if (!container) return;
 
-  const cards = (wallets || [])
+  const items = (wallets || [])
     .map((w, idx) => {
       const color = WALLET_ACCENTS[idx % WALLET_ACCENTS.length];
       const bal = Number(balances?.[w]) || 0;
       return `
-        <div class="wallet-card">
+        <div class="wallet-bar-item">
           <div class="wallet-card-label">
             <span class="wallet-dot" style="background:${color};"></span>
             <span>${escapeHtml(w)}</span>
@@ -35,11 +35,11 @@ export function renderWalletStrip(container, wallets, balances, netWealth, subti
 
   container.innerHTML = `
     ${subtitle ? `<div class="section-heading">${escapeHtml(subtitle)}</div>` : ''}
-    <div class="wallet-strip">
-      ${cards}
-      <div class="wallet-card wallet-card-net">
+    <div class="wallet-bar">
+      ${items}
+      <div class="wallet-bar-item wallet-bar-net">
         <div class="wallet-card-label">
-          <span>💰 รวมทั้งหมด (Net Wealth)</span>
+          <span>Net Wealth</span>
         </div>
         <div class="wallet-card-amount">${formatCurrency(netWealth)}</div>
       </div>
