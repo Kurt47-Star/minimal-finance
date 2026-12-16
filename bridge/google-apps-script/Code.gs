@@ -216,7 +216,8 @@ function doPost(e) {
         });
       }
       var model =
-        PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+        PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') ||
+        'gemini-3.5-flash-lite';
       var promptText = String(req.prompt || '').trim();
       var summaryContext = req.summaryContext ? JSON.stringify(req.summaryContext, null, 2) : '{}';
       if (!promptText) {

@@ -37,6 +37,11 @@
     <link rel="stylesheet" href="./css/theme.css" />
     <link rel="stylesheet" href="./css/layout.css" />
     <link rel="stylesheet" href="./css/components.css" />
+    <link rel="stylesheet" href="./css/mobile.css" />
+    <meta name="theme-color" content="#0d9488" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="MyFinance" />
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -46,6 +51,7 @@
             <span class="brand-mark" aria-hidden="true">฿</span>
             <div class="brand-copy">
               <span class="brand-name">Minimal Finance Pro</span>
+              <span id="brand-greeting" class="brand-greeting">สวัสดี 👋</span>
               <span id="connection-badge" class="conn-badge conn-demo" title="คลิกเพื่อตั้งค่าการเชื่อมต่อ Google Sheets">
                 <span class="conn-dot"></span>
                 <span id="connection-badge-text">Demo Mode</span>
@@ -100,6 +106,17 @@
       </main>
 
       <nav id="mobile-nav" class="mobile-nav" aria-label="Mobile Navigation"></nav>
+    </div>
+
+    <div id="more-sheet" class="more-sheet" role="dialog" aria-modal="true" aria-label="เมนูเพิ่มเติม">
+      <div class="more-sheet-panel">
+        <div class="more-sheet-handle" aria-hidden="true"></div>
+        <div class="more-sheet-head">
+          <span class="more-sheet-title">บริการทั้งหมด</span>
+          <button type="button" class="more-sheet-close" data-close-sheet aria-label="ปิด">✕</button>
+        </div>
+        <div class="more-sheet-grid"></div>
+      </div>
     </div>
 
     <div id="modal-root" aria-live="assertive"></div>

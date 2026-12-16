@@ -18,11 +18,11 @@ import { renderRecentHistory } from '../components/recentHistory.js';
 import { showToast, showTransactionSuccessModal } from '../components/modal.js';
 
 const TX_TYPES = [
-  { key: '💸 รายจ่าย', label: '💸 รายจ่าย', sheetType: 'รายจ่าย' },
-  { key: '📥 รายรับ', label: '📥 รายรับ', sheetType: 'รายรับ' },
-  { key: '🔄 โอนย้ายกระเป๋า', label: '🔄 โอนย้าย', sheetType: 'โอนย้ายกระเป๋า' },
-  { key: '🐷 เงินออม', label: '🐷 เงินออม', sheetType: 'เงินออม' },
-  { key: '📈 เงินลงทุน', label: '📈 ลงทุน', sheetType: 'เงินลงทุน' },
+  { key: '💸 รายจ่าย', label: '💸 รายจ่าย', ico: '💸', text: 'รายจ่าย', tone: 'expense', sheetType: 'รายจ่าย' },
+  { key: '📥 รายรับ', label: '📥 รายรับ', ico: '📥', text: 'รายรับ', tone: 'income', sheetType: 'รายรับ' },
+  { key: '🔄 โอนย้ายกระเป๋า', label: '🔄 โอนย้าย', ico: '🔄', text: 'โอนย้าย', tone: 'transfer', sheetType: 'โอนย้ายกระเป๋า' },
+  { key: '🐷 เงินออม', label: '🐷 เงินออม', ico: '🐷', text: 'เงินออม', tone: 'savings', sheetType: 'เงินออม' },
+  { key: '📈 เงินลงทุน', label: '📈 ลงทุน', ico: '📈', text: 'ลงทุน', tone: 'invest', sheetType: 'เงินลงทุน' },
 ];
 
 const SAVINGS_ACTIONS = [
@@ -149,8 +149,8 @@ export function createTransactionView() {
         <div class="stack-md">
           ${quickAddsHtml}
 
-          <section class="card" aria-label="New Transaction Form">
-            <div class="row-between" style="margin-bottom:14px;">
+          <section class="card tx-form-card" aria-label="New Transaction Form">
+            <div class="row-between tx-form-head" style="margin-bottom:14px;">
               <h1 class="card-title" style="font-size:16.5px;">✨ บันทึกรายการใหม่</h1>
               ${
                 !isTransfer && !isSavings
@@ -168,10 +168,10 @@ export function createTransactionView() {
 
             <div class="stack-md">
               <!-- Transaction Type -->
-              <div class="segmented segmented-full" id="tx-type-seg">
+              <div class="segmented segmented-full tx-type-seg" id="tx-type-seg">
                 ${TX_TYPES.map(
                   (t) =>
-                    `<button type="button" class="seg-btn ${t.key === local.txTypeKey ? 'active' : ''}" data-type="${escapeHtml(t.key)}">${escapeHtml(t.label)}</button>`
+                    `<button type="button" class="seg-btn tone-${t.tone} ${t.key === local.txTypeKey ? 'active' : ''}" data-type="${escapeHtml(t.key)}"><span class="tx-type-ico" aria-hidden="true">${t.ico}</span><span class="tx-type-txt">${escapeHtml(t.text)}</span></button>`
                 ).join('')}
               </div>
 
@@ -258,7 +258,7 @@ export function createTransactionView() {
                   ? `
                 <div class="form-group">
                   <label class="form-label" for="tx-amount">จำนวนเงิน (THB)</label>
-                  <input id="tx-amount" type="number" step="0.01" min="0" class="input input-amount" placeholder="0.00" value="${escapeHtml(local.amount)}" />
+                  <input id="tx-amount" type="number" inputmode="decimal" step="0.01" min="0" class="input input-amount" placeholder="0.00" value="${escapeHtml(local.amount)}" />
                 </div>
                 <div id="goal-allocator-root"></div>
                 ${
@@ -318,7 +318,7 @@ export function createTransactionView() {
 
                 <div class="form-group">
                   <label class="form-label" for="tx-amount">จำนวนเงิน (THB)</label>
-                  <input id="tx-amount" type="number" step="0.01" min="0" class="input input-amount" placeholder="0.00" value="${escapeHtml(local.amount)}" />
+                  <input id="tx-amount" type="number" inputmode="decimal" step="0.01" min="0" class="input input-amount" placeholder="0.00" value="${escapeHtml(local.amount)}" />
                 </div>
 
                 ${
@@ -353,9 +353,11 @@ export function createTransactionView() {
               `
               }
 
-              <button type="button" id="btn-save-tx" class="btn btn-primary btn-lg btn-block" ${local.submitting ? 'disabled' : ''}>
-                ${local.submitting ? '⏳ กำลังบันทึก...' : local.entryStyle === 'multi' ? '🧾 บันทึกบิลรวม (Save Multi-Item Receipt)' : '💾 บันทึกรายการ (Save Transaction)'}
-              </button>
+              <div class="tx-save-bar">
+                <button type="button" id="btn-save-tx" class="btn btn-primary btn-lg btn-block" ${local.submitting ? 'disabled' : ''}>
+                  ${local.submitting ? '⏳ กำลังบันทึก...' : local.entryStyle === 'multi' ? '🧾 บันทึกบิลรวม (Save Multi-Item Receipt)' : '💾 บันทึกรายการ (Save Transaction)'}
+                </button>
+              </div>
             </div>
           </section>
         </div>

@@ -1,0 +1,808 @@
+/* ==========================================================================
+   Minimal Finance Pro — Mobile Banking-App Experience
+   All mobile overrides are scoped to `body.is-mobile` (set by js/main.js when
+   the viewport is ≤ 860px OR the user forces Mobile Mode). Desktop is untouched.
+   ========================================================================== */
+
+/* ---------- Global defaults (all screen sizes) ---------- */
+.brand-greeting,
+.bank-hero {
+  display: none;
+}
+
+.more-sheet {
+  display: none;
+}
+
+.tx-type-seg .seg-btn {
+  gap: 6px;
+}
+
+.tx-item-top {
+  align-items: center;
+}
+
+.tx-item-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.tx-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-size: 17px;
+  flex-shrink: 0;
+  background: var(--color-transfer-soft);
+}
+
+.tx-avatar.tone-income {
+  background: var(--color-income-soft);
+}
+.tx-avatar.tone-expense {
+  background: var(--color-expense-soft);
+}
+.tx-avatar.tone-savings {
+  background: var(--color-savings-soft);
+}
+.tx-avatar.tone-invest {
+  background: var(--color-invest-soft);
+}
+
+/* ==========================================================================
+   MOBILE
+   ========================================================================== */
+
+body.is-mobile {
+  --m-nav-h: 68px;
+  --m-safe-b: env(safe-area-inset-bottom, 0px);
+  --hero-grad: linear-gradient(135deg, #0f766e 0%, #0d9488 52%, #2dd4bf 125%);
+  -webkit-tap-highlight-color: transparent;
+}
+
+[data-theme='dark'] body.is-mobile {
+  --hero-grad: linear-gradient(135deg, #0b4f4a 0%, #0f766e 55%, #14b8a6 130%);
+}
+
+body.is-mobile.sheet-open {
+  overflow: hidden;
+}
+
+/* ---------- Header: greeting + compact icon actions ---------- */
+body.is-mobile .topbar {
+  background: var(--bg-canvas);
+  border-bottom: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+body.is-mobile .topbar-inner {
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 8px;
+}
+
+body.is-mobile .brand-name {
+  display: none;
+}
+
+body.is-mobile .brand-greeting {
+  display: block;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+body.is-mobile .brand-mark {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  background: var(--hero-grad);
+  font-size: 18px;
+}
+
+body.is-mobile .conn-badge {
+  font-size: 11px;
+}
+
+body.is-mobile #btn-layout-toggle,
+body.is-mobile #btn-connect,
+body.is-mobile .desktop-nav,
+body.is-mobile .btn-label-desktop {
+  display: none;
+}
+
+body.is-mobile .icon-btn {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  border: none;
+  background: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+  font-size: 16px;
+}
+
+body.is-mobile .icon-svg {
+  width: 18px;
+  height: 18px;
+}
+
+body.is-mobile .demo-banner-inner {
+  padding: 8px 16px;
+  font-size: 12px;
+}
+
+/* ---------- Main container ---------- */
+body.is-mobile .main-container {
+  padding: 6px 16px calc(var(--m-nav-h) + var(--m-safe-b) + 28px);
+  overflow-x: clip;
+}
+
+/* Prevent min-content children from stretching single-column grids past the screen */
+body.is-mobile .grid-2,
+body.is-mobile .grid-3,
+body.is-mobile .grid-4,
+body.is-mobile .grid-5,
+body.is-mobile .grid-tx-desktop,
+body.is-mobile .grid-sidebar-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.is-mobile .stack-sm > *,
+body.is-mobile .stack-md > *,
+body.is-mobile .stack-lg > *,
+body.is-mobile .view-root > * {
+  min-width: 0;
+}
+
+body.is-mobile .select,
+body.is-mobile .input {
+  max-width: 100%;
+}
+
+body.is-mobile .dash-command-left,
+body.is-mobile #dash-cycle-select {
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+body.is-mobile .card {
+  border-radius: 20px;
+  padding: 16px;
+  border-color: transparent;
+  box-shadow: var(--shadow-sm);
+}
+
+[data-theme='dark'] body.is-mobile .card {
+  border-color: var(--border-subtle);
+}
+
+body.is-mobile .card-title {
+  font-size: 15.5px;
+}
+
+/* ---------- Balance hero (banking card) ---------- */
+body.is-mobile .wallet-bar {
+  display: none;
+}
+
+body.is-mobile .bank-hero {
+  display: block;
+}
+
+body.is-mobile:not([data-tab='transaction']):not([data-tab='dashboard']) .wallet-strip-section {
+  display: none;
+}
+
+body.is-mobile .wallet-strip-section {
+  margin-bottom: 16px;
+}
+
+.bank-hero-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 18px 20px 16px;
+  background: var(--hero-grad);
+  color: #ffffff;
+  box-shadow: 0 14px 30px rgba(13, 148, 136, 0.28);
+}
+
+.bank-hero-card::before,
+.bank-hero-card::after {
+  content: '';
+  position: absolute;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.1);
+  pointer-events: none;
+}
+
+.bank-hero-card::before {
+  width: 190px;
+  height: 190px;
+  right: -60px;
+  top: -80px;
+}
+
+.bank-hero-card::after {
+  width: 120px;
+  height: 120px;
+  right: 40px;
+  bottom: -70px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.bank-hero-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.bank-hero-label {
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.bank-eye-btn {
+  appearance: none;
+  border: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.bank-eye-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+.bank-hero-amount {
+  position: relative;
+  margin-top: 6px;
+  font-size: clamp(28px, 8.5vw, 36px);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.bank-hero-foot {
+  position: relative;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.2);
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  opacity: 0.88;
+}
+
+.bank-wallet-scroll {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  margin: 0 -16px;
+  padding: 12px 16px 6px;
+  scrollbar-width: none;
+}
+
+.bank-wallet-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.bank-wallet-card {
+  flex: 0 0 auto;
+  min-width: 132px;
+  max-width: 180px;
+  scroll-snap-align: start;
+  background: var(--bg-surface);
+  border-radius: 18px;
+  padding: 12px 14px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+[data-theme='dark'] .bank-wallet-card {
+  border: 1px solid var(--border-subtle);
+}
+
+.bank-wallet-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 800;
+  color: #ffffff;
+  background: var(--wc, var(--accent-primary));
+  margin-bottom: 4px;
+}
+
+.bank-wallet-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bank-wallet-amt {
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.bank-wallet-amt.is-neg {
+  color: var(--color-expense);
+}
+
+/* ---------- Bottom tab bar with raised center button ---------- */
+body.is-mobile .mobile-nav {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: end;
+  gap: 0;
+  height: calc(var(--m-nav-h) + var(--m-safe-b));
+  padding: 6px 6px calc(6px + var(--m-safe-b));
+  background: var(--bg-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-top: none;
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -6px 24px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme='dark'] body.is-mobile .mobile-nav {
+  border-top: 1px solid var(--border-subtle);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45);
+}
+
+body.is-mobile .mobile-nav-item {
+  gap: 3px;
+  padding: 6px 2px 2px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  position: relative;
+}
+
+body.is-mobile .mobile-nav-item .mob-icon {
+  display: grid;
+  place-items: center;
+  height: 26px;
+}
+
+body.is-mobile .mobile-nav-item .mob-icon svg {
+  width: 23px;
+  height: 23px;
+}
+
+body.is-mobile .mobile-nav-item.active {
+  background: transparent;
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+body.is-mobile .mobile-nav-item.active:not(.mobile-nav-fab)::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  width: 22px;
+  height: 3px;
+  margin-left: -11px;
+  border-radius: 0 0 3px 3px;
+  background: var(--accent-primary);
+}
+
+body.is-mobile .mobile-nav-fab .mob-icon {
+  width: 56px;
+  height: 56px;
+  margin-top: -30px;
+  border-radius: 50%;
+  background: var(--hero-grad);
+  color: #ffffff;
+  box-shadow: 0 8px 20px rgba(13, 148, 136, 0.42), 0 0 0 5px var(--bg-surface);
+  transition: transform var(--transition-fast);
+}
+
+body.is-mobile .mobile-nav-fab .mob-icon svg {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2.6;
+}
+
+body.is-mobile .mobile-nav-fab:active .mob-icon {
+  transform: scale(0.93);
+}
+
+body.is-mobile .mobile-nav-fab.active {
+  color: var(--accent-primary);
+}
+
+/* ---------- "More" bottom sheet ---------- */
+body.is-mobile .more-sheet {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  align-items: flex-end;
+  justify-content: center;
+  background: rgba(15, 23, 42, 0.45);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--transition-base), visibility var(--transition-base);
+}
+
+body.is-mobile .more-sheet.open {
+  opacity: 1;
+  visibility: visible;
+}
+
+.more-sheet-panel {
+  width: 100%;
+  max-width: 560px;
+  background: var(--bg-elevated);
+  border-radius: 26px 26px 0 0;
+  padding: 8px 18px calc(22px + env(safe-area-inset-bottom, 0px));
+  transform: translateY(100%);
+  transition: transform 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.more-sheet.open .more-sheet-panel {
+  transform: translateY(0);
+}
+
+.more-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--border-strong);
+  margin: 2px auto 10px;
+}
+
+.more-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.more-sheet-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.more-sheet-close {
+  appearance: none;
+  border: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--bg-surface-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.more-sheet-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px 10px;
+}
+
+.more-tile {
+  appearance: none;
+  border: none;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 4px;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.more-tile-icon {
+  width: 56px;
+  height: 56px;
+  border-radius: 18px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  background: var(--bg-surface-subtle);
+  transition: transform var(--transition-fast);
+}
+
+.more-tile:active .more-tile-icon {
+  transform: scale(0.92);
+}
+
+.more-tile.tone-blue .more-tile-icon {
+  background: var(--color-savings-soft);
+}
+.more-tile.tone-teal .more-tile-icon {
+  background: var(--accent-primary-soft);
+}
+.more-tile.tone-green .more-tile-icon {
+  background: var(--color-income-soft);
+}
+.more-tile.tone-amber .more-tile-icon {
+  background: var(--color-invest-soft);
+}
+.more-tile.tone-violet .more-tile-icon {
+  background: rgba(99, 102, 241, 0.13);
+}
+
+.more-tile-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: center;
+}
+
+/* ---------- Transaction: banking-style action icons ---------- */
+body.is-mobile .tx-form-head {
+  margin-bottom: 12px !important;
+}
+
+body.is-mobile .tx-form-head #tx-sort-seg {
+  max-width: 100%;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+body.is-mobile .tx-form-head #tx-sort-seg .seg-btn {
+  flex-shrink: 0;
+  min-height: 30px;
+}
+
+body.is-mobile .tx-type-seg {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+body.is-mobile .tx-type-seg .seg-btn {
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+body.is-mobile .tx-type-ico {
+  width: 50px;
+  height: 50px;
+  border-radius: 17px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  background: var(--bg-surface-subtle);
+  transition: transform var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast);
+}
+
+body.is-mobile .tx-type-seg .seg-btn:active .tx-type-ico {
+  transform: scale(0.92);
+}
+
+body.is-mobile .tx-type-seg .seg-btn.active {
+  color: var(--text-primary);
+  font-weight: 700;
+}
+
+body.is-mobile .tx-type-seg .seg-btn.active .tx-type-ico {
+  box-shadow: 0 0 0 2px var(--accent-primary);
+}
+
+body.is-mobile .tx-type-seg .tone-expense.active .tx-type-ico {
+  background: var(--color-expense-soft);
+  box-shadow: 0 0 0 2px var(--color-expense);
+}
+body.is-mobile .tx-type-seg .tone-income.active .tx-type-ico {
+  background: var(--color-income-soft);
+  box-shadow: 0 0 0 2px var(--color-income);
+}
+body.is-mobile .tx-type-seg .tone-transfer.active .tx-type-ico {
+  background: var(--color-transfer-soft);
+  box-shadow: 0 0 0 2px var(--color-transfer);
+}
+body.is-mobile .tx-type-seg .tone-savings.active .tx-type-ico {
+  background: var(--color-savings-soft);
+  box-shadow: 0 0 0 2px var(--color-savings);
+}
+body.is-mobile .tx-type-seg .tone-invest.active .tx-type-ico {
+  background: var(--color-invest-soft);
+  box-shadow: 0 0 0 2px var(--color-invest);
+}
+
+/* Touch-friendly form controls (16px prevents iOS auto-zoom) */
+body.is-mobile .input,
+body.is-mobile .select,
+body.is-mobile .textarea {
+  min-height: 46px;
+  font-size: 16px;
+  border-radius: 12px;
+  padding: 10px 14px;
+}
+
+body.is-mobile .form-label {
+  font-size: 13px;
+}
+
+body.is-mobile .input-amount {
+  min-height: 64px;
+  font-size: 30px;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: -0.02em;
+  border-radius: 16px;
+}
+
+body.is-mobile .chip {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+body.is-mobile .segmented {
+  border-radius: 12px;
+}
+
+body.is-mobile .seg-btn {
+  min-height: 36px;
+}
+
+/* Prominent banking-style primary save button at the bottom of the form */
+body.is-mobile .tx-save-bar {
+  position: static;
+  margin-top: 4px;
+  padding: 4px 0 0;
+}
+
+body.is-mobile .tx-save-bar .btn {
+  min-height: 54px;
+  border-radius: 16px;
+  font-size: 16px;
+  box-shadow: 0 10px 24px rgba(13, 148, 136, 0.28);
+}
+
+body.is-mobile .btn-lg {
+  min-height: 50px;
+  border-radius: 14px;
+}
+
+/* Quick add — horizontal swipe row */
+body.is-mobile .quick-add-strip {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  margin: 0 -16px;
+  padding: 2px 16px 4px;
+}
+
+body.is-mobile .quick-add-strip::-webkit-scrollbar {
+  display: none;
+}
+
+body.is-mobile .quick-add-pill {
+  flex-shrink: 0;
+  min-height: 38px;
+}
+
+/* ---------- Statement-style history list ---------- */
+body.is-mobile .tx-list {
+  gap: 0;
+}
+
+body.is-mobile .tx-item {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  padding: 12px 0;
+}
+
+body.is-mobile .tx-item:last-child {
+  border-bottom: none;
+}
+
+body.is-mobile .tx-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  font-size: 19px;
+}
+
+body.is-mobile .tx-item-amount {
+  flex-shrink: 0;
+}
+
+body.is-mobile .tx-item-meta {
+  min-width: 0;
+}
+
+body.is-mobile .tx-item-title {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.is-mobile .tx-item-meta .badge {
+  display: none;
+}
+
+body.is-mobile .tx-subitems {
+  margin-left: 54px;
+}
+
+/* ---------- Bottom-sheet modals ---------- */
+body.is-mobile .modal-backdrop {
+  place-items: end center;
+  padding: 0;
+}
+
+body.is-mobile .modal-card {
+  max-width: 560px;
+  max-height: 90vh;
+  border-radius: 24px 24px 0 0;
+  border: none;
+  padding: 20px 18px calc(20px + env(safe-area-inset-bottom, 0px));
+  animation: mfpSheetUp 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+body.is-mobile .modal-footer .btn {
+  flex: 1;
+  min-height: 48px;
+}
+
+@keyframes mfpSheetUp {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+/* Toasts float above the tab bar */
+body.is-mobile .toast-container {
+  left: 16px;
+  right: 16px;
+  max-width: none;
+  bottom: calc(var(--m-nav-h) + var(--m-safe-b) + 16px);
+}
+
+/* Data tables scroll sideways instead of squashing */
+body.is-mobile .table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}

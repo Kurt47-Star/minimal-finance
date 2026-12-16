@@ -9,18 +9,18 @@ import { escapeHtml, formatCurrency } from '../services/formatters.js';
 function getTypeStyle(typeStr) {
   const t = String(typeStr || '');
   if (t.includes('รายรับ') || t.includes('รับคืน') || t.includes('ปรับยอดเพิ่ม')) {
-    return { badge: 'badge-income', amountClass: 'text-income', sign: '+' };
+    return { badge: 'badge-income', amountClass: 'text-income', sign: '+', icon: '📥', tone: 'income' };
   }
   if (t.includes('รายจ่าย') || t.includes('เงินทดจ่าย') || t.includes('ปรับยอดลด')) {
-    return { badge: 'badge-expense', amountClass: 'text-expense', sign: '-' };
+    return { badge: 'badge-expense', amountClass: 'text-expense', sign: '-', icon: '💸', tone: 'expense' };
   }
   if (t.includes('ออม') || t.includes('กู้')) {
-    return { badge: 'badge-savings', amountClass: 'text-savings', sign: '' };
+    return { badge: 'badge-savings', amountClass: 'text-savings', sign: '', icon: '🐷', tone: 'savings' };
   }
   if (t.includes('ลงทุน')) {
-    return { badge: 'badge-invest', amountClass: 'text-invest', sign: '' };
+    return { badge: 'badge-invest', amountClass: 'text-invest', sign: '', icon: '📈', tone: 'invest' };
   }
-  return { badge: 'badge-neutral', amountClass: '', sign: '' };
+  return { badge: 'badge-neutral', amountClass: '', sign: '', icon: '🔄', tone: 'transfer' };
 }
 
 export function renderRecentHistory(container, transactions, { maxEntries = 6, title = '🕒 บิล/รายการล่าสุด (Recent History)' } = {}) {
@@ -71,7 +71,8 @@ export function renderRecentHistory(container, transactions, { maxEntries = 6, t
         return `
           <article class="tx-item">
             <div class="tx-item-top">
-              <div>
+              <span class="tx-avatar tone-${style.tone}" aria-hidden="true">🧾</span>
+              <div class="tx-item-body">
                 <div class="tx-item-title">${escapeHtml(shopTitle)}</div>
                 <div class="tx-item-meta">
                   <span class="badge ${style.badge}">${escapeHtml(entry.type)}</span>
@@ -92,7 +93,8 @@ export function renderRecentHistory(container, transactions, { maxEntries = 6, t
       return `
         <article class="tx-item">
           <div class="tx-item-top">
-            <div>
+            <span class="tx-avatar tone-${style.tone}" aria-hidden="true">${style.icon}</span>
+            <div class="tx-item-body">
               <div class="tx-item-title">${escapeHtml(entry.category || entry.type)}</div>
               <div class="tx-item-meta">
                 <span class="badge ${style.badge}">${escapeHtml(entry.type)}</span>
