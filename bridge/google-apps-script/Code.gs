@@ -207,6 +207,90 @@ function doPost(e) {
       return jsonResponse({ ok: true, data: out });
     }
 
+    if (action === 'askAI') {
+      var geminiKey = PropertiesService.getScriptProperties().getProperty('GEMINI_API_KEY');
+      if (!geminiKey) {
+        return jsonResponse({
+          ok: false,
+          error: 'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Script Properties ของ Apps Script',
+        });
+      }
+      var model =
+        PropertiesService.getScriptProperties().getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+      var promptText = String(req.prompt || '').trim();
+      var summaryContext = req.summaryContext ? JSON.stringify(req.summaryContext, null, 2) : '{}';
+      if (!promptText) {
+        return jsonResponse({ ok: false, error: 'กรุณาระบุคำถามที่ต้องการให้ AI วิเคราะห์' });
+      }
+
+      var systemInstruction =
+        'คุณคือผู้ช่วยวิเคราะห์การเงินส่วนบุคคลประจำแอป "Minimal Finance Pro" ' +
+        'ตอบเป็นภาษาไทยที่สุภาพ กระชับ อ่านง่าย ใช้หัวข้อสั้นๆ หรือ bullet points พร้อมตัวเลขชัดเจน (สกุลบาท ฿) ' +
+        'ให้คำแนะนำที่ทำได้จริงโดยอิงจากข้อมูลสรุปรอบบัญชีที่ส่งให้เท่านั้น ห้ามแต่งตัวเลขขึ้นมาเอง';
+
+      var fullPrompt =
+        systemInstruction +
+        '\n\n=== ข้อมูลสรุปการเงินรอบบัญชี (ไม่มีข้อมูลระบุตัวตน) ===\n' +
+        summaryContext +
+        '\n\n=== คำถามจากผู้ใช้ ===\n' +
+        promptText;
+
+      var apiUrl =
+        'https://generativelanguage.googleapis.com/v1beta/models/' +
+        encodeURIComponent(model) +
+        ':generateContent?key=' +
+        encodeURIComponent(geminiKey);
+
+      var aiRes = UrlFetchApp.fetch(apiUrl, {
+        method: 'post',
+        contentType: 'application/json',
+        muteHttpExceptions: true,
+        payload: JSON.stringify({
+          contents: [{ parts: [{ text: fullPrompt }] }],
+          generationConfig: {
+            temperature: 0.45,
+            maxOutputTokens: 1024,
+          },
+        }),
+      });
+
+      var statusCode = aiRes.getResponseCode();
+      var rawText = aiRes.getContentText() || '{}';
+      var parsed = {};
+      try {
+        parsed = JSON.parse(rawText);
+      } catch (parseErr) {
+        return jsonResponse({ ok: false, error: 'ไม่สามารถอ่านคำตอบจาก Gemini API ได้' });
+      }
+
+      if (statusCode < 200 || statusCode >= 300) {
+        var apiMsg =
+          (parsed.error && parsed.error.message) || 'Gemini API HTTP ' + statusCode;
+        return jsonResponse({ ok: false, error: apiMsg });
+      }
+
+      var answerText = '';
+      if (
+        parsed.candidates &&
+        parsed.candidates[0] &&
+        parsed.candidates[0].content &&
+        parsed.candidates[0].content.parts
+      ) {
+        answerText = parsed.candidates[0].content.parts
+          .map(function (p) {
+            return p.text || '';
+          })
+          .join('\n')
+          .trim();
+      }
+
+      return jsonResponse({
+        ok: true,
+        model: model,
+        answer: answerText || 'AI ไม่ได้ส่งข้อความตอบกลับมา กรุณาลองถามใหม่อีกครั้ง',
+      });
+    }
+
     // Mutating operations acquire script lock to prevent concurrent overwrite races
     lock.waitLock(15000);
 

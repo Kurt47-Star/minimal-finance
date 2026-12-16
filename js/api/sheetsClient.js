@@ -376,6 +376,39 @@ class SheetsClient {
   }
 
   /**
+   * Ask the AI Finance Assistant via the Apps Script bridge (keeps GEMINI_API_KEY strictly server-side).
+   */
+  async askAI({ prompt, summaryContext }) {
+    if (this.isDemoMode()) {
+      const s = summaryContext || {};
+      const topCat = s.topCategories?.[0];
+      const over = s.budgets?.filter((b) => b.status === 'over') || [];
+      const lines = [
+        `📊 **สรุปตัวอย่าง (Demo Mode)** — รอบ **${s.cycleName || 'ปัจจุบัน'}**`,
+        `- รายรับ: ฿${Number(s.income || 0).toLocaleString('en-US')} | รายจ่าย: ฿${Number(s.expenses || 0).toLocaleString('en-US')} | ออม+ลงทุน: ${s.wealthRate ?? 0}%`,
+        topCat
+          ? `- หมวดที่ใช้จ่ายมากสุด: **${topCat.category}** (฿${Number(topCat.total || 0).toLocaleString('en-US')}, ${topCat.sharePct}%)`
+          : '- ยังไม่มีข้อมูลหมวดรายจ่าย',
+        over.length > 0
+          ? `- ⚠️ มี ${over.length} หมวดที่เกินงบ: ${over.map((b) => b.category).join(', ')}`
+          : '- ✅ ทุกหมวดงบประมาณยังอยู่ในเกณฑ์ดี',
+        '',
+        '💡 *เชื่อมต่อ Live Google Sheets ที่ตั้งค่า `GEMINI_API_KEY` ใน Apps Script เพื่อใช้ Gemini วิเคราะห์จริง*',
+      ];
+      return { ok: true, model: 'demo-local', answer: lines.join('\n') };
+    }
+
+    return this.callBridge(
+      {
+        action: 'askAI',
+        prompt,
+        summaryContext,
+      },
+      { retries: 1 }
+    );
+  }
+
+  /**
    * Helper to convert record arrays into 2D rows with canonical headers.
    */
   toSheetRows(sheetKey, records) {

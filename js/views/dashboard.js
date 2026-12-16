@@ -25,6 +25,10 @@ import {
 } from '../services/financeEngine.js';
 import { escapeHtml, formatCurrency, formatNumber, round2 } from '../services/formatters.js';
 import { exportCycleToExcel } from '../services/excelExport.js';
+import {
+  buildAnonymizedFinanceContext,
+  renderAiAssistantPanel,
+} from '../components/aiAssistant.js';
 import { showToast } from '../components/modal.js';
 
 const CHART_PALETTE = [
@@ -92,6 +96,8 @@ export function createDashboardView() {
 
   const local = {
     advisorOpen: false,
+    aiOpen: false,
+    aiState: { loading: false, error: null, draft: '', messages: [] },
     pickerOpen: false,
     toolsOpen: false,
     budgetEditorOpen: false,
@@ -344,6 +350,9 @@ export function createDashboardView() {
           </div>
 
           <div class="dash-command-actions">
+            <button type="button" id="btn-toggle-ai" class="drawer-pill ${local.aiOpen ? 'active' : ''}">
+              🤖 AI ผู้ช่วย
+            </button>
             <button type="button" id="btn-export-excel" class="drawer-pill" title="ส่งออกรายการทั้งหมดในรอบบัญชีที่เลือกเป็นไฟล์ Excel (.xlsx)">
               📥 Export Excel
             </button>
@@ -358,6 +367,8 @@ export function createDashboardView() {
             </button>
           </div>
         </div>
+
+        ${local.aiOpen ? `<div id="ai-assistant-root"></div>` : ''}
 
         <!-- Layer 2: Unified Financial Overview Hero (4 KPIs + Health Micro-strip in 1 calm surface) -->
         <section class="overview-hero" aria-label="Cycle Financial Overview">
@@ -1483,6 +1494,36 @@ export function createDashboardView() {
     // --- Event Bindings ---
     container.querySelector('#dash-cycle-select')?.addEventListener('change', (e) => {
       store.setSelectedCycleId(e.target.value);
+    });
+
+    if (local.aiOpen) {
+      const summaryContext = buildAnonymizedFinanceContext({
+        selectedCycle,
+        metrics,
+        insights,
+        dowPattern,
+        budgetCards,
+        categoryDelta,
+      });
+      const mountAiPanel = () => {
+        const aiRoot = container.querySelector('#ai-assistant-root');
+        if (!aiRoot) return;
+        renderAiAssistantPanel(aiRoot, {
+          aiState: local.aiState,
+          summaryContext,
+          onStateChange: mountAiPanel,
+          onClose: () => {
+            local.aiOpen = false;
+            render(container, store.getState());
+          },
+        });
+      };
+      mountAiPanel();
+    }
+
+    container.querySelector('#btn-toggle-ai')?.addEventListener('click', () => {
+      local.aiOpen = !local.aiOpen;
+      render(container, store.getState());
     });
 
     container.querySelector('#btn-export-excel')?.addEventListener('click', async (e) => {
