@@ -24,6 +24,7 @@ import {
   filterTransactionsByCycle,
 } from '../services/financeEngine.js';
 import { escapeHtml, formatCurrency, formatNumber, round2 } from '../services/formatters.js';
+import { exportCycleToExcel } from '../services/excelExport.js';
 import { showToast } from '../components/modal.js';
 
 const CHART_PALETTE = [
@@ -93,10 +94,12 @@ export function createDashboardView() {
     advisorOpen: false,
     pickerOpen: false,
     toolsOpen: false,
+    budgetEditorOpen: false,
     budgetDraft: null,
     dailyViewBy: 'mainCat', // 'mainCat' | 'subCat' | 'pillars'
     dailyExcludedMainCats: new Set(),
-    dailySubFilter: 'ALL',
+    dailyExcludedSubCats: new Set(),
+    dailySubPanelOpen: false,
     dailyBarMode: 'grouped', // 'grouped' | 'stacked'
     dailySeriesOn: { income: true, expense: true, savings: true, investment: true },
     period: 'daily', // 'daily' | 'weekly' | 'monthly' | 'yearly'
@@ -341,6 +344,9 @@ export function createDashboardView() {
           </div>
 
           <div class="dash-command-actions">
+            <button type="button" id="btn-export-excel" class="drawer-pill" title="ส่งออกรายการทั้งหมดในรอบบัญชีที่เลือกเป็นไฟล์ Excel (.xlsx)">
+              📥 Export Excel
+            </button>
             <button type="button" id="btn-toggle-advisor" class="drawer-pill ${local.advisorOpen ? 'active' : ''}">
               🧠 Insight (${advisor.recommendations.length})
             </button>
@@ -581,7 +587,7 @@ export function createDashboardView() {
              LAYER 3: CURATED 10 SELECTABLE DASHBOARD CHARTS (#1 .. #10)
              ================================================================= -->
 
-        <!-- #1 Daily Cashflow Bar Chart (Category Breakdown + 4-Pillar Cashflow) -->
+        <!-- #1 Daily Cashflow Bar Chart (Multi-select Main & Sub Categories + 4-Pillar Cashflow) -->
         ${
           isVisible('daily_cashflow')
             ? (() => {
@@ -599,24 +605,34 @@ export function createDashboardView() {
                 const dailyAfterMain = dailyExpRowsAll.filter(
                   (r) => !local.dailyExcludedMainCats.has(r.mainCat)
                 );
-                const dailySubOpts = [...new Set(dailyAfterMain.map((r) => r.subCat))].sort((a, b) =>
-                  a.localeCompare(b, 'th')
-                );
-                if (local.dailySubFilter !== 'ALL' && !dailySubOpts.includes(local.dailySubFilter)) {
-                  local.dailySubFilter = 'ALL';
+
+                // Rank sub-categories (keyed by "mainCat: subCat")
+                const subTotalsMap = new Map();
+                for (const r of dailyAfterMain) {
+                  const subKey = `${r.mainCat}: ${r.subCat}`;
+                  subTotalsMap.set(subKey, round2((subTotalsMap.get(subKey) || 0) + (Number(r.amount) || 0)));
                 }
+                const dailySubRanked = [...subTotalsMap.entries()].sort((a, b) => b[1] - a[1]);
+                const validSubSet = new Set(dailySubRanked.map(([k]) => k));
+                for (const ex of [...local.dailyExcludedSubCats]) {
+                  if (!validSubSet.has(ex)) local.dailyExcludedSubCats.delete(ex);
+                }
+
                 const dailyCatFiltered = dailyAfterMain.filter(
-                  (r) => local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter
+                  (r) => !local.dailyExcludedSubCats.has(`${r.mainCat}: ${r.subCat}`)
                 );
 
                 const allCatTotal = round2(dailyExpRowsAll.reduce((s, r) => s + (Number(r.amount) || 0), 0));
                 const catTotal = round2(dailyCatFiltered.reduce((s, r) => s + (Number(r.amount) || 0), 0));
-                const excludedCount = local.dailyExcludedMainCats.size;
+                const excludedMainCount = local.dailyExcludedMainCats.size;
+                const excludedSubCount = local.dailyExcludedSubCats.size;
+                const totalExcludedCount = excludedMainCount + excludedSubCount;
                 const excludedAmount = round2(Math.max(0, allCatTotal - catTotal));
                 const catDays = new Set(dailyCatFiltered.map((r) => String(r.dateOnly || r.date).slice(0, 10))).size;
                 const catAvgPerDay = catDays > 0 ? round2(catTotal / catDays) : 0;
 
                 const isCatView = local.dailyViewBy !== 'pillars';
+                const showSubChips = local.dailyViewBy === 'subCat' || local.dailySubPanelOpen;
                 const hasData = isCatView ? dailyCatFiltered.length > 0 : dailyCashflow.length > 0;
 
                 return `
@@ -628,8 +644,8 @@ export function createDashboardView() {
                   ${
                     isCatView
                       ? `รวม <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)${
-                          excludedCount > 0
-                            ? ` • <span class="text-income">ตัดออก ${excludedCount} หมวด (-${formatCurrency(excludedAmount, 0)})</span>`
+                          totalExcludedCount > 0
+                            ? ` • <span class="text-income">ตัดออก ${totalExcludedCount} รายการ (-${formatCurrency(excludedAmount, 0)})</span>`
                             : ''
                         }`
                       : `กระแสเงินสดรายวัน 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)`
@@ -649,42 +665,78 @@ export function createDashboardView() {
             ${
               isCatView
                 ? `
-              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
-                <div class="chip-list" id="daily-cat-toggles">
-                  ${dailyMainRanked
-                    .map(([m, amt], idx) => {
-                      const excluded = local.dailyExcludedMainCats.has(m);
-                      const color = CHART_PALETTE[idx % CHART_PALETTE.length];
-                      return `
-                        <button
-                          type="button"
-                          class="chip"
-                          data-toggle-daily-cat="${escapeHtml(m)}"
-                          title="คลิกเพื่อ${excluded ? 'นำกลับเข้าคำนวณ' : 'ตัดหมวดนี้ออกชั่วคราว'}"
-                          style="${
-                            excluded
-                              ? 'opacity:0.42; border-style:dashed; text-decoration:line-through;'
-                              : `border-color:${color}; color:var(--text-primary);`
-                          }"
-                        >
-                          <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${color}; margin-right:5px;"></span>
-                          ${escapeHtml(m)} <span class="mono" style="opacity:0.7; font-size:11px; margin-left:3px;">${formatCurrency(amt, 0)}</span>
-                        </button>
-                      `;
-                    })
-                    .join('')}
-                  ${
-                    excludedCount > 0
-                      ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-daily-cat-reset" style="padding:4px 9px; font-size:12px;">↺ แสดงครบทุกหมวด</button>`
-                      : ''
-                  }
+              <div class="stack-sm" style="gap:8px;">
+                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                  <div class="chip-list" id="daily-cat-toggles">
+                    ${dailyMainRanked
+                      .map(([m, amt], idx) => {
+                        const excluded = local.dailyExcludedMainCats.has(m);
+                        const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+                        return `
+                          <button
+                            type="button"
+                            class="chip"
+                            data-toggle-daily-cat="${escapeHtml(m)}"
+                            title="คลิกเพื่อ${excluded ? 'เลือกหมวดหลักนี้กลับเข้ามา' : 'ตัดหมวดหลักนี้ออก'}"
+                            style="${
+                              excluded
+                                ? 'opacity:0.42; border-style:dashed; text-decoration:line-through;'
+                                : `border-color:${color}; color:var(--text-primary);`
+                            }"
+                          >
+                            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:${color}; margin-right:5px;"></span>
+                            ${escapeHtml(m)} <span class="mono" style="opacity:0.7; font-size:11px; margin-left:3px;">${formatCurrency(amt, 0)}</span>
+                          </button>
+                        `;
+                      })
+                      .join('')}
+                  </div>
+                  <div class="row-wrap" style="gap:6px;">
+                    ${
+                      local.dailyViewBy === 'mainCat' && dailySubRanked.length > 0
+                        ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-daily-subpanel" style="padding:4px 9px; font-size:12px;">
+                            🔖 เลือกหมวดย่อย (${dailySubRanked.length - excludedSubCount}/${dailySubRanked.length}) ${showSubChips ? '▴' : '▾'}
+                          </button>`
+                        : ''
+                    }
+                    ${
+                      totalExcludedCount > 0
+                        ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-daily-cat-reset" style="padding:4px 9px; font-size:12px; color:var(--accent-primary);">↺ แสดงครบทุกหมวด</button>`
+                        : ''
+                    }
+                  </div>
                 </div>
+
                 ${
-                  dailySubOpts.length > 1
-                    ? `<select id="daily-sub-filter" class="select" aria-label="กรองหมวดหมู่ย่อย" style="width:auto; min-width:155px; padding:5px 10px; font-size:12.5px;">
-                        <option value="ALL">ทุกหมวดหมู่ย่อย</option>
-                        ${dailySubOpts.map((s) => `<option value="${escapeHtml(s)}" ${local.dailySubFilter === s ? 'selected' : ''}>${escapeHtml(s)}</option>`).join('')}
-                      </select>`
+                  showSubChips && dailySubRanked.length > 0
+                    ? `
+                  <div style="padding:8px 10px; border-radius:10px; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle);">
+                    <div style="font-size:11.5px; font-weight:600; color:var(--text-muted); margin-bottom:6px;">
+                      🔖 เลือก/ตัดออกหมวดหมู่ย่อย (กดเลือกได้หลายหมวดพร้อมกัน):
+                    </div>
+                    <div class="chip-list" id="daily-sub-toggles">
+                      ${dailySubRanked
+                        .map(([subKey, amt]) => {
+                          const excluded = local.dailyExcludedSubCats.has(subKey);
+                          return `
+                            <button
+                              type="button"
+                              class="chip"
+                              data-toggle-daily-sub="${escapeHtml(subKey)}"
+                              style="font-size:11.5px; padding:3px 9px; ${
+                                excluded
+                                  ? 'opacity:0.42; border-style:dashed; text-decoration:line-through;'
+                                  : 'border-color:var(--accent-primary); color:var(--text-primary); background:var(--bg-surface);'
+                              }"
+                            >
+                              ${escapeHtml(subKey)} <span class="mono" style="opacity:0.7; margin-left:3px;">${formatCurrency(amt, 0)}</span>
+                            </button>
+                          `;
+                        })
+                        .join('')}
+                    </div>
+                  </div>
+                `
                     : ''
                 }
               </div>
@@ -757,26 +809,47 @@ export function createDashboardView() {
         <!-- #3 Smart Budget Tracker -->
         ${
           isVisible('budget_tracker')
-            ? `
+            ? (() => {
+                const expCatDict = state.categoryDict?.['💸 รายจ่าย'] || {};
+                const budgetMainSet = new Set(Object.keys(expCatDict));
+                for (const b of local.budgetDraft || []) {
+                  const main = String(b.targetCategory || '').split(':')[0].trim();
+                  if (main) budgetMainSet.add(main);
+                }
+                const budgetMainList = [...budgetMainSet].sort((a, b) => a.localeCompare(b, 'th'));
+
+                const parseBudgetTarget = (target) => {
+                  const raw = String(target || '').trim();
+                  const idx = raw.indexOf(':');
+                  if (idx < 0) return { main: raw || budgetMainList[0] || 'อาหาร/เครื่องดื่ม', sub: 'ALL' };
+                  return {
+                    main: raw.slice(0, idx).trim(),
+                    sub: raw.slice(idx + 1).trim() || 'ALL',
+                  };
+                };
+
+                return `
           <section id="dash-chart-budget_tracker" class="card stack-md">
             <div class="card-header" style="margin-bottom:0;">
               <div>
-                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-                  <span class="badge badge-savings">กราฟ #3</span>
-                  <h2 class="card-title">🛡️ Smart Budget Tracker (แถบติดตามเพดานงบรายหมวด)</h2>
-                </div>
-                <p class="card-subtitle">เทียบยอดใช้จ่ายจริงในรอบบัญชีกับงบประมาณที่ตั้งไว้ พร้อมสัญญาณเตือนเขียว/เหลือง/แดง</p>
+                <h2 class="card-title">🛡️ Smart Budget Tracker</h2>
+                <p class="card-subtitle">เทียบยอดใช้จ่ายจริงกับเพดานงบประมาณที่ตั้งไว้ (แก้จำนวนเงิน หมวดหลัก และหมวดย่อยได้ทันที)</p>
               </div>
-              ${hideBtnHtml('budget_tracker')}
+              <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                <button type="button" id="btn-toggle-budget-editor" class="btn btn-sm ${local.budgetEditorOpen ? 'btn-primary' : ''}">
+                  ✏️ ${local.budgetEditorOpen ? 'ปิดหน้าต่างแก้ไข' : 'แก้ไขงบประมาณ'}
+                </button>
+                ${hideBtnHtml('budget_tracker')}
+              </div>
             </div>
             ${renderInlineComment(advisor.chartComments.budget_tracker)}
             ${
               budgetCards.length === 0
-                ? `<div class="empty-state">ยังไม่ได้ตั้งงบประมาณสำหรับหมวดหมู่ใดๆ — เพิ่มได้ในกล่องตั้งค่าด้านล่าง</div>`
+                ? `<div class="empty-state">ยังไม่ได้ตั้งงบประมาณสำหรับหมวดหมู่ใดๆ — กดปุ่ม "✏️ แก้ไขงบประมาณ" ด้านบนเพื่อเพิ่มได้เลย</div>`
                 : `
               <div class="grid-3">
                 ${budgetCards
-                  .map((b) => {
+                  .map((b, idx) => {
                     const fillClass = b.status === 'over' ? 'danger' : b.status === 'warn' ? 'warn' : '';
                     const badgeClass =
                       b.status === 'over'
@@ -790,7 +863,10 @@ export function createDashboardView() {
                       <div class="goal-card">
                         <div class="row-between">
                           <strong style="font-size:14px;">${escapeHtml(b.targetCategory)}</strong>
-                          <span class="badge ${badgeClass}">${statusLabel} (${b.pct.toFixed(0)}%)</span>
+                          <div style="display:flex; align-items:center; gap:4px;">
+                            <span class="badge ${badgeClass}">${statusLabel} (${b.pct.toFixed(0)}%)</span>
+                            <button type="button" class="btn btn-ghost btn-sm btn-edit-budget-card" data-bidx="${idx}" title="แก้ไขงบหมวดนี้" style="padding:2px 6px; font-size:12px;">✏️</button>
+                          </div>
                         </div>
                         <div class="progress-track">
                           <div class="progress-fill ${fillClass}" style="width:${Math.min(100, b.pct)}%;"></div>
@@ -810,42 +886,63 @@ export function createDashboardView() {
             `
             }
 
-            <details class="expander">
-              <summary>⚙️ ตั้งค่างบประมาณ (Edit Budgets)</summary>
-              <div class="expander-body stack-sm">
-                <div class="table-wrap">
+            ${
+              local.budgetEditorOpen
+                ? `
+              <div id="budget-editor-panel" style="padding:14px; border-radius:12px; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle);" class="stack-sm">
+                <div class="row-between">
+                  <strong style="font-size:13.5px;">⚙️ แก้ไขงบประมาณ (เลือกหมวดหลัก, หมวดย่อย และจำนวนเงิน)</strong>
+                  <span class="form-hint">ซิงค์ตรงกับชีต Budgets ใน Google Sheets</span>
+                </div>
+                <div class="table-wrap" style="background:var(--bg-surface);">
                   <table class="data-table">
                     <thead>
                       <tr>
-                        <th>หมวดหมู่เป้าหมาย</th>
-                        <th style="width:180px;">งบประมาณ (บาท)</th>
-                        <th style="width:60px;"></th>
+                        <th>หมวดหมู่หลัก</th>
+                        <th>หมวดหมู่ย่อย</th>
+                        <th style="width:160px;">งบประมาณ (บาท)</th>
+                        <th style="width:52px;"></th>
                       </tr>
                     </thead>
                     <tbody id="budget-editor-body">
                       ${local.budgetDraft
-                        .map(
-                          (b, idx) => `
-                        <tr>
-                          <td>
-                            <select class="table-input b-cat" data-idx="${idx}">
-                              ${budgetOptions
-                                .map(
-                                  (opt) =>
-                                    `<option value="${escapeHtml(opt)}" ${opt === b.targetCategory ? 'selected' : ''}>${escapeHtml(opt)}</option>`
-                                )
-                                .join('')}
-                            </select>
-                          </td>
-                          <td>
-                            <input type="number" step="100" min="0" class="table-input mono b-amt" data-idx="${idx}" value="${b.budgetAmount}" />
-                          </td>
-                          <td>
-                            <button type="button" class="btn btn-ghost btn-sm b-del" data-idx="${idx}">✕</button>
-                          </td>
-                        </tr>
-                      `
-                        )
+                        .map((b, idx) => {
+                          const { main, sub } = parseBudgetTarget(b.targetCategory);
+                          const subChoices = [...new Set([...(expCatDict[main] || []), ...(sub !== 'ALL' ? [sub] : [])])]
+                            .filter((s) => s && s !== 'ทั่วไป')
+                            .sort((a, b) => a.localeCompare(b, 'th'));
+                          return `
+                            <tr>
+                              <td>
+                                <select class="table-input b-main" data-idx="${idx}">
+                                  ${budgetMainList
+                                    .map(
+                                      (m) =>
+                                        `<option value="${escapeHtml(m)}" ${m === main ? 'selected' : ''}>${escapeHtml(m)}</option>`
+                                    )
+                                    .join('')}
+                                </select>
+                              </td>
+                              <td>
+                                <select class="table-input b-sub" data-idx="${idx}">
+                                  <option value="ALL" ${sub === 'ALL' ? 'selected' : ''}>ทุกหมวดย่อย (ทั้งหมวดหลัก)</option>
+                                  ${subChoices
+                                    .map(
+                                      (s) =>
+                                        `<option value="${escapeHtml(s)}" ${s === sub ? 'selected' : ''}>${escapeHtml(s)}</option>`
+                                    )
+                                    .join('')}
+                                </select>
+                              </td>
+                              <td>
+                                <input type="number" step="100" min="0" class="table-input mono b-amt" data-idx="${idx}" value="${b.budgetAmount}" />
+                              </td>
+                              <td>
+                                <button type="button" class="btn btn-ghost btn-sm b-del" data-idx="${idx}" title="ลบงบหมวดนี้">✕</button>
+                              </td>
+                            </tr>
+                          `;
+                        })
                         .join('')}
                     </tbody>
                   </table>
@@ -855,9 +952,12 @@ export function createDashboardView() {
                   <button type="button" class="btn btn-primary btn-sm" id="btn-budget-save">💾 บันทึกงบประมาณ</button>
                 </div>
               </div>
-            </details>
+            `
+                : ''
+            }
           </section>
-        `
+        `;
+              })()
             : ''
         }
 
@@ -1313,7 +1413,7 @@ export function createDashboardView() {
           const catFiltered = (metrics.expenseRows || []).filter(
             (r) =>
               !local.dailyExcludedMainCats.has(r.mainCat) &&
-              (local.dailySubFilter === 'ALL' || r.subCat === local.dailySubFilter)
+              !local.dailyExcludedSubCats.has(`${r.mainCat}: ${r.subCat}`)
           );
           if (catFiltered.length > 0) {
             renderDailyCategoryBarChart(dailyChartEl, catFiltered, local.dailyViewBy);
@@ -1383,6 +1483,22 @@ export function createDashboardView() {
     // --- Event Bindings ---
     container.querySelector('#dash-cycle-select')?.addEventListener('change', (e) => {
       store.setSelectedCycleId(e.target.value);
+    });
+
+    container.querySelector('#btn-export-excel')?.addEventListener('click', async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      const origText = btn.textContent;
+      btn.textContent = '⏳ กำลังสร้างไฟล์...';
+      try {
+        const res = await exportCycleToExcel({ selectedCycle, cycleTransactions, metrics });
+        showToast(`ส่งออกไฟล์ ${res.filename} (${res.count} รายการ) เรียบร้อย!`, 'success');
+      } catch (err) {
+        showToast(`ส่งออก Excel ไม่สำเร็จ: ${err.message}`, 'error');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
     });
 
     container.querySelector('#btn-toggle-advisor')?.addEventListener('click', () => {
@@ -1471,18 +1587,29 @@ export function createDashboardView() {
       } else {
         local.dailyExcludedMainCats.add(cat);
       }
-      local.dailySubFilter = 'ALL';
+      render(container, store.getState());
+    });
+
+    container.querySelector('#daily-sub-toggles')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-toggle-daily-sub]');
+      if (!btn) return;
+      const subKey = btn.dataset.toggleDailySub;
+      if (local.dailyExcludedSubCats.has(subKey)) {
+        local.dailyExcludedSubCats.delete(subKey);
+      } else {
+        local.dailyExcludedSubCats.add(subKey);
+      }
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-toggle-daily-subpanel')?.addEventListener('click', () => {
+      local.dailySubPanelOpen = !local.dailySubPanelOpen;
       render(container, store.getState());
     });
 
     container.querySelector('#btn-daily-cat-reset')?.addEventListener('click', () => {
       local.dailyExcludedMainCats.clear();
-      local.dailySubFilter = 'ALL';
-      render(container, store.getState());
-    });
-
-    container.querySelector('#daily-sub-filter')?.addEventListener('change', (e) => {
-      local.dailySubFilter = e.target.value;
+      local.dailyExcludedSubCats.clear();
       render(container, store.getState());
     });
 
@@ -1543,12 +1670,44 @@ export function createDashboardView() {
       }
     });
 
-    // Budget editor bindings
-    container.querySelectorAll('.b-cat').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        local.budgetDraft[Number(sel.dataset.idx)].targetCategory = sel.value;
+    // Budget editor bindings (Main Category + Sub-category + Amount)
+    container.querySelector('#btn-toggle-budget-editor')?.addEventListener('click', () => {
+      local.budgetEditorOpen = !local.budgetEditorOpen;
+      render(container, store.getState());
+    });
+
+    container.querySelectorAll('.btn-edit-budget-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        local.budgetEditorOpen = true;
+        render(container, store.getState());
+        requestAnimationFrame(() => {
+          const idx = btn.dataset.bidx;
+          const inp = container.querySelector(`.b-amt[data-idx="${idx}"]`);
+          if (inp) {
+            inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            inp.focus();
+            inp.select();
+          }
+        });
       });
     });
+
+    container.querySelectorAll('.b-main').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.idx);
+        local.budgetDraft[idx].targetCategory = sel.value;
+        render(container, store.getState());
+      });
+    });
+
+    container.querySelectorAll('.b-sub').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const idx = Number(sel.dataset.idx);
+        const curMain = String(local.budgetDraft[idx].targetCategory || '').split(':')[0].trim();
+        local.budgetDraft[idx].targetCategory = sel.value === 'ALL' ? curMain : `${curMain}: ${sel.value}`;
+      });
+    });
+
     container.querySelectorAll('.b-amt').forEach((inp) => {
       inp.addEventListener('input', () => {
         local.budgetDraft[Number(inp.dataset.idx)].budgetAmount = Number(inp.value) || 0;
@@ -1561,8 +1720,9 @@ export function createDashboardView() {
       });
     });
     container.querySelector('#btn-budget-add')?.addEventListener('click', () => {
+      const defaultMain = Object.keys(state.categoryDict?.['💸 รายจ่าย'] || {})[0] || 'อาหาร/เครื่องดื่ม';
       local.budgetDraft.push({
-        targetCategory: budgetOptions[0] || 'อาหาร/เครื่องดื่ม',
+        targetCategory: defaultMain,
         budgetAmount: 3000,
       });
       render(container, store.getState());
@@ -1571,6 +1731,7 @@ export function createDashboardView() {
       try {
         await store.saveBudgetsTable(local.budgetDraft);
         local.budgetDraft = null;
+        local.budgetEditorOpen = false;
         showToast('บันทึกงบประมาณเรียบร้อยแล้ว!', 'success');
       } catch (err) {
         showToast(`บันทึกงบประมาณไม่สำเร็จ: ${err.message}`, 'error');
