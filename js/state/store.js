@@ -19,6 +19,11 @@ import {
   normalizeTransactions,
 } from '../services/financeEngine.js';
 import { buildBillMeta, prorateDiscount } from '../services/billCodec.js';
+import {
+  compileQueueToBatch,
+  createQueueId,
+  previewQueueBalanceImpact,
+} from '../services/oneWriteQueue.js';
 import { generateBillId, getNowBangkok, round2 } from '../services/formatters.js';
 
 const PREF_KEYS = {
@@ -29,10 +34,13 @@ const PREF_KEYS = {
   dashPreset: 'mfp_dash_preset',
   dashCharts: 'mfp_dash_charts',
   quickNotes: 'mfp_learned_quick_notes',
+  writeMode: 'mfp_write_mode',
+  oneWriteQueue: 'mfp_one_write_queue_v1',
 };
 
 const VALID_TABS = ['transaction', 'dashboard', 'receivables', 'goals', 'loans', 'settings'];
 const VALID_SORTS = ['alpha', 'recent', 'frequent'];
+const VALID_WRITE_MODES = ['one_write', 'instant'];
 const VALID_DASH_PRESETS = ['recommended', 'essential', 'all', 'custom'];
 const ALL_CHART_IDS = DASHBOARD_CHART_CATALOG.map((c) => c.id);
 const ESSENTIAL_CHART_IDS = DASHBOARD_CHART_CATALOG.filter((c) => c.essential).map((c) => c.id);
@@ -179,12 +187,29 @@ function resolveInitialQuickNotes() {
   }
 }
 
+function resolveInitialWriteMode() {
+  const raw = readStorage(PREF_KEYS.writeMode, 'one_write');
+  return VALID_WRITE_MODES.includes(raw) ? raw : 'one_write';
+}
+
+function resolveInitialOneWriteQueue() {
+  try {
+    const raw = localStorage.getItem(PREF_KEYS.oneWriteQueue);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
 class AppStore {
   constructor() {
     this.listeners = new Set();
     this.state = {
       loading: false,
       syncing: false,
+      committingQueue: false,
       error: null,
       lastSyncedAt: null,
       isDemo: sheetsClient.isDemoMode(),
@@ -198,6 +223,8 @@ class AppStore {
       dashPreset: resolveInitialDashPreset(), // 'recommended' | 'essential' | 'all' | 'custom'
       dashCustomCharts: resolveInitialDashCharts(),
       learnedQuickNotes: resolveInitialQuickNotes(),
+      writeMode: resolveInitialWriteMode(), // 'one_write' | 'instant'
+      oneWriteQueue: resolveInitialOneWriteQueue(),
 
       // Raw + normalized sheets
       rawMainRows: [],
@@ -453,14 +480,168 @@ class AppStore {
     this.state = { ...this.state, learnedQuickNotes: trimmed };
   }
 
+  // --- One Write Mode & Draft Queue (localStorage persisted) ---
+
+  setWriteMode(mode) {
+    const next = VALID_WRITE_MODES.includes(mode) ? mode : 'one_write';
+    writeStorage(PREF_KEYS.writeMode, next);
+    this.setState({ writeMode: next });
+  }
+
+  _persistOneWriteQueue(nextQueue) {
+    writeStorage(PREF_KEYS.oneWriteQueue, JSON.stringify(nextQueue));
+    this.setState({ oneWriteQueue: nextQueue });
+  }
+
+  enqueueOneWrite(entry) {
+    const item = { ...entry, id: entry?.id || createQueueId('ow') };
+    const next = [...(this.state.oneWriteQueue || []), item];
+    this._persistOneWriteQueue(next);
+    return item;
+  }
+
+  enqueueManyOneWrite(entries = []) {
+    const valid = (entries || []).filter(Boolean).map((e) => ({
+      ...e,
+      id: e.id || createQueueId('ow'),
+    }));
+    if (valid.length === 0) return [];
+    const next = [...(this.state.oneWriteQueue || []), ...valid];
+    this._persistOneWriteQueue(next);
+    return valid;
+  }
+
+  updateOneWriteItem(id, nextEntry) {
+    const list = [...(this.state.oneWriteQueue || [])];
+    const idx = list.findIndex((it) => it.id === id);
+    if (idx < 0) return null;
+    const updated = { ...nextEntry, id };
+    list[idx] = updated;
+    this._persistOneWriteQueue(list);
+    return updated;
+  }
+
+  duplicateOneWriteItem(id) {
+    const list = [...(this.state.oneWriteQueue || [])];
+    const idx = list.findIndex((it) => it.id === id);
+    if (idx < 0) return null;
+    const copy = structuredClone(list[idx]);
+    copy.id = createQueueId('ow');
+    if (copy.kind === 'multi' && Array.isArray(copy.items)) {
+      copy.items = copy.items.map((it) => ({ ...it, id: createQueueId('mi') }));
+      delete copy.billId;
+    }
+    list.splice(idx + 1, 0, copy);
+    this._persistOneWriteQueue(list);
+    return copy;
+  }
+
+  removeOneWriteItem(id) {
+    const next = (this.state.oneWriteQueue || []).filter((it) => it.id !== id);
+    this._persistOneWriteQueue(next);
+  }
+
+  clearOneWriteQueue() {
+    this._persistOneWriteQueue([]);
+  }
+
+  /**
+   * Apply newly committed rows & goal updates directly to in-memory state so UI updates
+   * immediately in 0ms without needing a redundant 9-sheet fetchAll round-trip.
+   */
+  applyOptimisticMainAppend(newRows = [], goalUpdates = []) {
+    const baseMain =
+      this.state.rawMainRows.length > 0
+        ? this.state.rawMainRows
+        : [SHEET_HEADERS.main];
+    const rawMainRows = [...baseMain, ...newRows];
+    const wallets = this.state.wallets?.length ? this.state.wallets : [...DEFAULT_WALLETS];
+    const transactions = normalizeTransactions(rawMainRows, wallets[0]);
+    const { balances: walletBalances, netWealth } = computeWalletBalances(transactions, wallets);
+    const savingsMetrics = calculateSavingsMetrics(transactions);
+
+    let goals = this.state.goals;
+    if (goalUpdates.length > 0) {
+      const updByRow = new Map(goalUpdates.map((u) => [u.sheetRow, u.nextSaved]));
+      goals = this.state.goals.map((g) =>
+        updByRow.has(g.sheetRow) ? { ...g, saved: updByRow.get(g.sheetRow) } : g
+      );
+    }
+
+    this.setState({
+      rawMainRows,
+      transactions,
+      walletBalances,
+      netWealth,
+      savingsMetrics,
+      goals,
+      lastSyncedAt: getNowBangkok().timestamp,
+      error: null,
+    });
+  }
+
+  async commitOneWriteQueue() {
+    const queue = [...(this.state.oneWriteQueue || [])];
+    if (queue.length === 0) {
+      throw new Error('ไม่มีรายการในคิว One Write');
+    }
+
+    const preview = previewQueueBalanceImpact(
+      queue,
+      this.state.wallets,
+      this.state.walletBalances,
+      this.state.netWealth
+    );
+    const compiled = compileQueueToBatch(queue, { goals: this.state.goals });
+    if (compiled.mainRows.length === 0) {
+      throw new Error('ไม่พบรายการที่มียอดเงินถูกต้องในคิว');
+    }
+
+    this.setState({ committingQueue: true, error: null });
+    try {
+      const cellUpdates = compiled.goalUpdates.map((g) => ({
+        sheetKey: 'goals',
+        row: g.sheetRow,
+        col: g.col,
+        value: g.nextSaved,
+      }));
+
+      const res = await sheetsClient.batchCommit({
+        appends: [{ sheetKey: 'main', rows: compiled.mainRows }],
+        cellUpdates,
+      });
+
+      for (const qn of compiled.quickNotesToLearn) {
+        this.recordQuickNote(qn.mainCat, qn.subCat, qn.note);
+      }
+
+      // Clear persisted queue & update state immediately without second network call
+      writeStorage(PREF_KEYS.oneWriteQueue, '[]');
+      this.state = { ...this.state, oneWriteQueue: [], committingQueue: false };
+      this.applyOptimisticMainAppend(compiled.mainRows, compiled.goalUpdates);
+
+      return {
+        ...compiled.stats,
+        goalUpdates: compiled.goalUpdates,
+        walletDiffs: preview.changedWallets,
+        netBefore: preview.netBefore,
+        netAfter: preview.netAfter,
+        netDelta: preview.netDelta,
+        usedFallback: Boolean(res?.usedFallback),
+      };
+    } catch (err) {
+      this.setState({ committingQueue: false });
+      throw err;
+    }
+  }
+
   // --- Domain Actions ---
 
   async addSingleTransaction({ timestamp, type, category, amount, note, wallet }) {
     this.recordQuickNote(category, null, note);
-    await sheetsClient.appendRows('main', [
-      [timestamp, type, category, Number(amount), note || '', wallet, ''],
-    ]);
-    await this.syncAll({ forceRefresh: false });
+    const rows = [[timestamp, type, category, Number(amount), note || '', wallet, '']];
+    await sheetsClient.batchCommit({ appends: [{ sheetKey: 'main', rows }] });
+    this.applyOptimisticMainAppend(rows);
   }
 
   async addMultiItemBill({ timestamp, type, wallet, shop, discount, items }) {
@@ -478,48 +659,43 @@ class AppStore {
       return [timestamp, type, fullCat, netItems[idx], it.note || '', wallet, meta];
     });
 
-    await sheetsClient.appendRows('main', rows);
-    await this.syncAll({ forceRefresh: false });
+    await sheetsClient.batchCommit({ appends: [{ sheetKey: 'main', rows }] });
+    this.applyOptimisticMainAppend(rows);
     return { billId, subtotal, discount: disc, netTotal, count: rows.length };
   }
 
   async addSavingsTransaction({ timestamp, actionType, wallet, amount, note, allocations }) {
     // actionType: 'เงินออม' | 'ถอนเงินออม' | 'กู้เงินออม' | 'คืนเงินกู้ออม'
+    const compiled = compileQueueToBatch(
+      [
+        {
+          kind: 'savings',
+          timestamp,
+          actionType,
+          wallet,
+          amount,
+          note,
+          allocations,
+        },
+      ],
+      { goals: this.state.goals }
+    );
     this.recordQuickNote('บริหารเงินออม', actionType, note);
-    const actionLabelMap = {
-      เงินออม: 'ฝากเงินเพิ่ม',
-      ถอนเงินออม: 'เบิกออกมาใช้',
-      กู้เงินออม: 'กู้เงินออม',
-      คืนเงินกู้ออม: 'คืนเงินกู้ออม',
-    };
-    const actionLabel = actionLabelMap[actionType] || actionType;
-    const isOutOfGoal = actionType === 'ถอนเงินออม' || actionType === 'กู้เงินออม';
-    const rows = [];
 
-    for (const alloc of allocations) {
-      if (!alloc.amount || alloc.amount <= 0) continue;
-      const subCat =
-        alloc.goalName && alloc.goalName !== GENERAL_SAVINGS_SLOT
-          ? `${actionLabel} [${alloc.goalName}]`
-          : actionLabel;
-      const fullCat = `บริหารเงินออม: ${subCat}`;
-      const rowNote =
-        allocations.length > 1
-          ? note
-            ? `${note} (แบ่ง ${alloc.pct.toFixed(1)}%)`
-            : `แบ่ง ${alloc.pct.toFixed(1)}%`
-          : note || '';
+    const cellUpdates = compiled.goalUpdates.map((g) => ({
+      sheetKey: 'goals',
+      row: g.sheetRow,
+      col: g.col,
+      value: g.nextSaved,
+    }));
 
-      const delta = isOutOfGoal ? -alloc.amount : alloc.amount;
-      await this.updateGoalSavedDelta(alloc.goalName, delta);
-
-      rows.push([timestamp, actionType, fullCat, round2(alloc.amount), rowNote, wallet, '']);
+    if (compiled.mainRows.length > 0 || cellUpdates.length > 0) {
+      await sheetsClient.batchCommit({
+        appends: compiled.mainRows.length > 0 ? [{ sheetKey: 'main', rows: compiled.mainRows }] : [],
+        cellUpdates,
+      });
+      this.applyOptimisticMainAppend(compiled.mainRows, compiled.goalUpdates);
     }
-
-    if (rows.length > 0) {
-      await sheetsClient.appendRows('main', rows);
-    }
-    await this.syncAll({ forceRefresh: false });
   }
 
   async calibrateWallets(targetBalancesMap) {

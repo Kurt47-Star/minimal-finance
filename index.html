@@ -100,6 +100,8 @@
         </div>
       </div>
 
+      <div id="ow-mobile-bar" class="ow-mobile-bar hidden" role="region" aria-label="One Write Queue Bar"></div>
+
       <main class="main-container" role="main">
         <section id="wallet-strip-root" class="wallet-strip-section" aria-label="Wallet Balances"></section>
         <div id="view-root" class="view-root" aria-live="polite"></div>
@@ -116,6 +118,17 @@
           <button type="button" class="more-sheet-close" data-close-sheet aria-label="ปิด">✕</button>
         </div>
         <div class="more-sheet-grid"></div>
+      </div>
+    </div>
+
+    <div id="ow-mobile-sheet" class="more-sheet ow-sheet" role="dialog" aria-modal="true" aria-label="คิว One Write">
+      <div class="more-sheet-panel ow-sheet-panel">
+        <div class="more-sheet-handle" aria-hidden="true"></div>
+        <div class="more-sheet-head">
+          <span class="more-sheet-title">📦 คิวรอส่ง One Write <span class="ow-sheet-count"></span></span>
+          <button type="button" class="more-sheet-close" data-close-ow-sheet aria-label="ปิด">✕</button>
+        </div>
+        <div class="ow-sheet-body"></div>
       </div>
     </div>
 

@@ -6,7 +6,8 @@
 
 import { store } from './state/store.js';
 import { renderWalletStrip } from './components/walletStrip.js';
-import { openConnectionModal, showToast } from './components/modal.js';
+import { renderOneWriteMobileDock } from './components/oneWriteTray.js';
+import { openConnectionModal, showOneWriteSuccessModal, showToast } from './components/modal.js';
 import { createTransactionView } from './views/transaction.js';
 import { createDashboardView } from './views/dashboard.js';
 import { createReceivablesView } from './views/receivables.js';
@@ -206,9 +207,81 @@ function updateChrome(state) {
   }
 }
 
+function openOneWriteSheet() {
+  document.getElementById('ow-mobile-sheet')?.classList.add('open');
+  document.body.classList.add('sheet-open');
+}
+
+function closeOneWriteSheet() {
+  document.getElementById('ow-mobile-sheet')?.classList.remove('open');
+  if (!document.getElementById('more-sheet')?.classList.contains('open')) {
+    document.body.classList.remove('sheet-open');
+  }
+}
+
 function renderApp(state) {
   updateChrome(state);
   renderNavigation(state.activeTab);
+
+  // Desktop Transaction tab badge when One Write queue has unsent items
+  const txTabBtn = document.querySelector('#desktop-nav [data-tab="transaction"]');
+  const owCount = (state.oneWriteQueue || []).length;
+  if (txTabBtn) {
+    let badge = txTabBtn.querySelector('.ow-nav-badge');
+    if (owCount > 0) {
+      if (!badge) {
+        badge = document.createElement('span');
+        badge.className = 'ow-nav-badge';
+        txTabBtn.appendChild(badge);
+      }
+      badge.textContent = String(owCount);
+    } else if (badge) {
+      badge.remove();
+    }
+  }
+
+  // Render global Mobile One Write Sticky Pill & Bottom Sheet
+  renderOneWriteMobileDock(
+    document.getElementById('ow-mobile-bar'),
+    document.getElementById('ow-mobile-sheet'),
+    state,
+    {
+      editingId: views.transaction.getEditingQueueId?.(),
+      onEdit: (id) => {
+        closeOneWriteSheet();
+        views.transaction.editQueueItem?.(id);
+        if (store.getState().activeTab !== 'transaction') {
+          store.setActiveTab('transaction');
+        } else {
+          renderApp(store.getState());
+        }
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      },
+      onDuplicate: (id) => {
+        store.duplicateOneWriteItem(id);
+        showToast('📋 ทำซ้ำรายการในคิวแล้ว', 'info', 1600);
+      },
+      onRemove: (id) => {
+        store.removeOneWriteItem(id);
+        showToast('ลบรายการออกจากคิวแล้ว', 'info', 1500);
+      },
+      onClear: () => {
+        if (!window.confirm('ต้องการล้างรายการทั้งหมดในคิว One Write หรือไม่?')) return;
+        store.clearOneWriteQueue();
+        closeOneWriteSheet();
+        showToast('ล้างคิว One Write เรียบร้อย', 'info', 1600);
+      },
+      onCommit: async ({ closeDay = false } = {}) => {
+        try {
+          const result = await store.commitOneWriteQueue();
+          closeOneWriteSheet();
+          showOneWriteSuccessModal({ ...result, closeDay });
+        } catch (err) {
+          showToast(`ส่งคิวไม่สำเร็จ: ${err.message}`, 'error', 4500);
+        }
+      },
+    }
+  );
 
   // Render global Wallet Strip
   const walletStripRoot = document.getElementById('wallet-strip-root');
@@ -252,6 +325,19 @@ function bindGlobalControls() {
     }
   });
 
+  document.getElementById('ow-mobile-bar')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-ow-open-sheet]')) {
+      openOneWriteSheet();
+    }
+  });
+
+  const owSheet = document.getElementById('ow-mobile-sheet');
+  owSheet?.addEventListener('click', (e) => {
+    if (e.target === owSheet || e.target.closest('[data-close-ow-sheet]')) {
+      closeOneWriteSheet();
+    }
+  });
+
   const moreSheet = document.getElementById('more-sheet');
   moreSheet?.addEventListener('click', async (e) => {
     if (e.target === moreSheet || e.target.closest('[data-close-sheet]')) {
@@ -277,7 +363,10 @@ function bindGlobalControls() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closeMoreSheet();
+    if (e.key === 'Escape') {
+      closeMoreSheet();
+      closeOneWriteSheet();
+    }
   });
 
   mobileMq?.addEventListener?.('change', () => renderApp(store.getState()));

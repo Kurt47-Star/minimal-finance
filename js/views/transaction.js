@@ -5,17 +5,20 @@
  */
 
 import { store } from '../state/store.js';
+import { sheetsClient } from '../api/sheetsClient.js';
 import {
   SORT_MODES,
   getQuickNoteSuggestionsWithStats,
   getSortedCategories,
 } from '../services/smartHelpers.js';
 import { prorateDiscount } from '../services/billCodec.js';
+import { createQueueId } from '../services/oneWriteQueue.js';
 import { escapeHtml, formatCurrency, getNowBangkok, normalizeTimeStr, shiftDateStr } from '../services/formatters.js';
 import { createMultiItemState, renderMultiItemBuilder } from '../components/multiItemBuilder.js';
 import { renderGoalAllocator, resolveAllocations } from '../components/goalAllocator.js';
+import { renderOneWritePanel } from '../components/oneWriteTray.js';
 import { renderRecentHistory } from '../components/recentHistory.js';
-import { showToast, showTransactionSuccessModal } from '../components/modal.js';
+import { showOneWriteSuccessModal, showToast, showTransactionSuccessModal } from '../components/modal.js';
 
 const TX_TYPES = [
   { key: '💸 รายจ่าย', label: '💸 รายจ่าย', ico: '💸', text: 'รายจ่าย', tone: 'expense', sheetType: 'รายจ่าย' },
@@ -52,7 +55,87 @@ export function createTransactionView() {
     customTime: now.timeShort,
     multiState: null,
     submitting: false,
+    editingQueueId: null,
+    aiBulkOpen: false,
+    aiBulkText: '',
+    aiBulkDate: now.dateStr,
+    aiBulkLoading: false,
   };
+
+  function loadQueueEntryIntoForm(entry) {
+    if (!entry) return;
+    local.editingQueueId = entry.id;
+    const [dPart, tPart] = String(entry.timestamp || '').split(' ');
+    if (dPart && /^\d{4}-\d{2}-\d{2}$/.test(dPart)) {
+      local.dateMode = 'custom';
+      local.customDate = dPart;
+    }
+    if (tPart && /^\d{1,2}:\d{2}/.test(tPart)) {
+      local.timeMode = 'custom';
+      local.customTime = tPart.slice(0, 5);
+    }
+
+    if (entry.kind === 'transfer') {
+      local.txTypeKey = '🔄 โอนย้ายกระเป๋า';
+      local.entryStyle = 'single';
+      local.fromWallet = entry.fromWallet || entry.wallet || local.fromWallet;
+      local.toWallet = entry.toWallet || local.toWallet;
+      local.amount = String(entry.amount || '');
+      local.note = entry.note || '';
+      return;
+    }
+
+    if (entry.kind === 'savings') {
+      local.txTypeKey = '🐷 เงินออม';
+      local.entryStyle = 'single';
+      local.wallet = entry.wallet || local.wallet;
+      local.savingsAction = entry.actionType || 'เงินออม';
+      local.amount = String(entry.amount || '');
+      local.note = entry.note || '';
+      const allocs = entry.allocations || [];
+      if (allocs.length > 1) {
+        local.allocState = {
+          mode: 'split',
+          singleGoal: '',
+          splits: allocs.map((a) => ({ goalName: a.goalName, pct: a.pct })),
+        };
+      } else {
+        local.allocState = {
+          mode: 'single',
+          singleGoal: allocs[0]?.goalName || '',
+          splits: [],
+        };
+      }
+      return;
+    }
+
+    if (entry.kind === 'multi') {
+      local.txTypeKey = entry.typeKey || '💸 รายจ่าย';
+      local.entryStyle = 'multi';
+      local.wallet = entry.wallet || local.wallet;
+      local.multiState = {
+        shop: entry.shop || '',
+        discount: Number(entry.discount) || 0,
+        items: (entry.items || []).map((it) => ({
+          id: it.id || createQueueId('mi'),
+          mainCat: it.mainCat || 'ทั่วไป',
+          subCat: it.subCat || 'ทั่วไป',
+          price: String(it.price ?? ''),
+          note: it.note || '',
+        })),
+      };
+      return;
+    }
+
+    // Standard single
+    local.txTypeKey = entry.typeKey || '💸 รายจ่าย';
+    local.entryStyle = 'single';
+    local.wallet = entry.wallet || local.wallet;
+    local.mainCat = entry.mainCat || '';
+    local.subCat = entry.subCat || '';
+    local.amount = String(entry.amount || '');
+    local.note = entry.note || '';
+  }
 
   function getCategoryMapForType(state, typeKey) {
     const dict = state.categoryDict || {};
@@ -144,14 +227,80 @@ export function createTransactionView() {
     `
         : '';
 
+    const isOneWrite = state.writeMode === 'one_write' || Boolean(local.editingQueueId);
+    const queueCount = (state.oneWriteQueue || []).length;
+
+    const aiBulkDrawerHtml = local.aiBulkOpen
+      ? `
+      <section class="card ow-ai-card" aria-label="AI Bulk Parser">
+        <div class="row-between" style="margin-bottom:8px;">
+          <div>
+            <h2 class="card-title" style="font-size:15px;">🤖 พิมพ์รวดเดียวให้ AI แตกเข้าคิว One Write</h2>
+            <p class="card-subtitle">พิมพ์หลายรายการรวมกัน (ระบุร้าน/ส่วนลด/กระเป๋าได้) AI จะจัดหมวดหลัก-ย่อยและใส่ลงคิวให้ตรวจก่อนส่ง</p>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-ai-bulk-close">ปิด ✕</button>
+        </div>
+        <div class="stack-sm">
+          <textarea
+            id="ai-bulk-textarea"
+            class="textarea"
+            rows="3"
+            placeholder="เช่น เช้า กาแฟลาเต้ 65 ทรูมันนี่, เที่ยง ข้าวหมูกรอบ 70 กรุงไทย, 7-11 น้ำ 15 ขนม 35 กรุงไทย, ค่ารถไฟฟ้า 42"
+          >${escapeHtml(local.aiBulkText)}</textarea>
+          <div class="row-between" style="gap:8px;">
+            <div class="row-wrap" style="gap:6px;">
+              <input id="ai-bulk-date" type="date" class="input mono" style="width:auto; padding:6px 10px; font-size:13px;" value="${escapeHtml(local.aiBulkDate || nowBkk.dateStr)}" title="วันที่เริ่มต้นของรายการ" />
+              <button type="button" class="chip" id="btn-ai-bulk-sample">✨ ใส่ข้อความตัวอย่าง</button>
+            </div>
+            <button type="button" class="btn btn-primary" id="btn-ai-bulk-run" ${local.aiBulkLoading ? 'disabled' : ''}>
+              ${local.aiBulkLoading ? '⏳ AI กำลังแยกรายการ...' : '✨ แยกลงคิว One Write'}
+            </button>
+          </div>
+        </div>
+      </section>
+    `
+      : '';
+
+    const editingBannerHtml = local.editingQueueId
+      ? `
+      <div class="ow-editing-banner">
+        <span>✏️ <strong>กำลังแก้ไขรายการในคิว One Write</strong> — แก้ข้อมูลแล้วกดปุ่มด้านล่างเพื่ออัปเดต</span>
+        <button type="button" class="btn btn-ghost btn-sm" id="btn-cancel-queue-edit">ยกเลิก</button>
+      </div>
+    `
+      : '';
+
     container.innerHTML = `
       <div class="grid-tx-desktop">
         <div class="stack-md">
+          <!-- Write Mode Bar & AI Bulk Toggle -->
+          <div class="ow-mode-bar">
+            <div class="segmented" id="tx-write-mode-seg" title="เลือกรูปแบบการเขียนลง Google Sheets">
+              <button type="button" class="seg-btn ${state.writeMode === 'one_write' ? 'active' : ''}" data-write-mode="one_write">
+                📦 One Write ${queueCount > 0 ? `<span class="ow-mini-badge">${queueCount}</span>` : ''}
+              </button>
+              <button type="button" class="seg-btn ${state.writeMode === 'instant' ? 'active' : ''}" data-write-mode="instant">
+                ⚡ บันทึกทันที
+              </button>
+            </div>
+            <button type="button" class="drawer-pill ${local.aiBulkOpen ? 'active' : ''}" id="btn-ai-bulk-toggle">
+              🤖 AI แตกข้อความลงคิว
+            </button>
+          </div>
+
+          ${aiBulkDrawerHtml}
           ${quickAddsHtml}
 
-          <section class="card tx-form-card" aria-label="New Transaction Form">
+          <section class="card tx-form-card ${local.editingQueueId ? 'is-editing-form' : ''}" aria-label="New Transaction Form">
+            ${editingBannerHtml}
             <div class="row-between tx-form-head" style="margin-bottom:14px;">
-              <h1 class="card-title" style="font-size:16.5px;">✨ บันทึกรายการใหม่</h1>
+              <h1 class="card-title" style="font-size:16.5px;">${
+                local.editingQueueId
+                  ? '✏️ แก้ไขรายการในคิว'
+                  : isOneWrite
+                  ? '📦 เพิ่มรายการลงคิว One Write'
+                  : '✨ บันทึกรายการใหม่'
+              }</h1>
               ${
                 !isTransfer && !isSavings
                   ? `
@@ -355,18 +504,69 @@ export function createTransactionView() {
 
               <div class="tx-save-bar">
                 <button type="button" id="btn-save-tx" class="btn btn-primary btn-lg btn-block" ${local.submitting ? 'disabled' : ''}>
-                  ${local.submitting ? '⏳ กำลังบันทึก...' : local.entryStyle === 'multi' ? '🧾 บันทึกบิลรวม (Save Multi-Item Receipt)' : '💾 บันทึกรายการ (Save Transaction)'}
+                  ${
+                    local.submitting
+                      ? '⏳ กำลังบันทึก...'
+                      : local.editingQueueId
+                      ? '✅ อัปเดตรายการในคิว One Write'
+                      : isOneWrite
+                      ? local.entryStyle === 'multi'
+                        ? '🧾 เพิ่มบิลรวมลงคิว One Write (0ms)'
+                        : '➕ เพิ่มลงคิว One Write (ไม่ต้องรอโหลด)'
+                      : local.entryStyle === 'multi'
+                      ? '🧾 บันทึกบิลรวมทันที'
+                      : '💾 บันทึกรายการทันที'
+                  }
                 </button>
               </div>
             </div>
           </section>
         </div>
 
-        <aside id="recent-history-root"></aside>
+        <aside class="stack-md">
+          <div id="one-write-panel-root"></div>
+          <div id="recent-history-root"></div>
+        </aside>
       </div>
     `;
 
+    const queueHandlers = {
+      editingId: local.editingQueueId,
+      onEdit: (id) => {
+        const found = (store.getState().oneWriteQueue || []).find((it) => it.id === id);
+        if (!found) return;
+        loadQueueEntryIntoForm(found);
+        render(container, store.getState());
+        container.querySelector('.tx-form-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      },
+      onDuplicate: (id) => {
+        store.duplicateOneWriteItem(id);
+        showToast('📋 ทำซ้ำรายการในคิวแล้ว', 'info', 1600);
+      },
+      onRemove: (id) => {
+        if (local.editingQueueId === id) local.editingQueueId = null;
+        store.removeOneWriteItem(id);
+        showToast('ลบรายการออกจากคิวแล้ว', 'info', 1500);
+      },
+      onClear: () => {
+        if (!window.confirm('ต้องการล้างรายการทั้งหมดในคิว One Write หรือไม่?')) return;
+        local.editingQueueId = null;
+        store.clearOneWriteQueue();
+        showToast('ล้างคิว One Write เรียบร้อย', 'info', 1600);
+      },
+      onCommit: async ({ closeDay = false } = {}) => {
+        try {
+          const result = await store.commitOneWriteQueue();
+          local.editingQueueId = null;
+          showOneWriteSuccessModal({ ...result, closeDay });
+        } catch (err) {
+          showToast(`ส่งคิวไม่สำเร็จ: ${err.message}`, 'error', 4500);
+        }
+      },
+    };
+
     // Mount sub-components
+    renderOneWritePanel(container.querySelector('#one-write-panel-root'), state, queueHandlers);
     renderRecentHistory(container.querySelector('#recent-history-root'), state.transactions, {
       maxEntries: 6,
     });
@@ -396,11 +596,125 @@ export function createTransactionView() {
       });
     }
 
+    // Bind Write Mode & AI Bulk Parse events
+    container.querySelector('#tx-write-mode-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-write-mode]');
+      if (!btn) return;
+      store.setWriteMode(btn.dataset.writeMode);
+    });
+
+    container.querySelector('#btn-ai-bulk-toggle')?.addEventListener('click', () => {
+      local.aiBulkOpen = !local.aiBulkOpen;
+      if (local.aiBulkOpen && store.getState().writeMode !== 'one_write') {
+        store.setWriteMode('one_write');
+      } else {
+        render(container, store.getState());
+      }
+    });
+
+    container.querySelector('#btn-ai-bulk-close')?.addEventListener('click', () => {
+      local.aiBulkOpen = false;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#ai-bulk-textarea')?.addEventListener('input', (e) => {
+      local.aiBulkText = e.target.value;
+    });
+
+    container.querySelector('#ai-bulk-date')?.addEventListener('change', (e) => {
+      local.aiBulkDate = e.target.value;
+    });
+
+    container.querySelector('#btn-ai-bulk-sample')?.addEventListener('click', () => {
+      const w1 = (wallets[0] || 'กรุงไทย').replace(/^\p{Extended_Pictographic}+\s*/u, '').trim();
+      const w2 = (wallets[1] || w1).replace(/^\p{Extended_Pictographic}+\s*/u, '').trim();
+      local.aiBulkText = `เช้า กาแฟลาเต้ 65 ${w2}, เที่ยง ข้าวหมูกรอบ 70 ${w1}, ค่ารถไฟฟ้า 42 ${w2}, เย็น 7-11 น้ำเปล่า 15 ขนม 35 ${w1}`;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#btn-ai-bulk-run')?.addEventListener('click', async () => {
+      const rawText = String(local.aiBulkText || '').trim();
+      if (!rawText) {
+        showToast('กรุณาพิมพ์หรือวางข้อความรายการก่อนกดให้ AI แยก', 'warning');
+        return;
+      }
+      local.aiBulkLoading = true;
+      render(container, store.getState());
+      try {
+        const nowCur = getNowBangkok();
+        const curState = store.getState();
+        const res = await sheetsClient.parseBulkTransactionsAI({
+          text: rawText,
+          wallets: curState.wallets,
+          categoryDict: curState.categoryDict,
+          todayDate: local.aiBulkDate || nowCur.dateStr,
+          nowTime: nowCur.timeStr,
+          defaultWallet: local.wallet || curState.wallets[0] || '',
+        });
+        const added = store.enqueueManyOneWrite(res.items || []);
+        if (added.length === 0) {
+          showToast('ไม่พบรายการที่มีจำนวนเงินชัดเจน ลองตรวจสอบข้อความอีกครั้ง', 'warning');
+        } else {
+          local.aiBulkText = '';
+          local.aiBulkOpen = false;
+          if (store.getState().writeMode !== 'one_write') {
+            store.setWriteMode('one_write');
+          }
+          showToast(
+            `🤖 AI แยกได้ ${added.length} รายการ ใส่ลงคิว One Write แล้ว — ตรวจแล้วกดส่งทีเดียวได้เลย!`,
+            'success',
+            3600
+          );
+        }
+      } catch (err) {
+        showToast(`AI แยกรายการไม่สำเร็จ: ${err.message}`, 'error', 4500);
+      } finally {
+        local.aiBulkLoading = false;
+        render(container, store.getState());
+      }
+    });
+
+    container.querySelector('#btn-cancel-queue-edit')?.addEventListener('click', () => {
+      local.editingQueueId = null;
+      local.amount = '';
+      local.note = '';
+      local.multiState = null;
+      render(container, store.getState());
+    });
+
     // Bind events
     container.querySelectorAll('.quick-add-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const qa = state.quickAdds[Number(btn.dataset.qaIdx)];
         if (!qa) return;
+
+        // Instant 0ms enqueue in One Write mode!
+        if (store.getState().writeMode === 'one_write') {
+          const ts = resolveTimestamp();
+          const catParts = String(qa.category || 'ทั่วไป').split(':');
+          const qaMain = catParts[0]?.trim() || 'ทั่วไป';
+          const qaSub = catParts[1]?.trim() || 'ทั่วไป';
+          const typeKey =
+            TX_TYPES.find((t) => t.sheetType === qa.type)?.key || '💸 รายจ่าย';
+
+          store.enqueueOneWrite({
+            kind: 'single',
+            timestamp: ts,
+            typeKey,
+            sheetType: qa.type,
+            wallet: local.wallet || wallets[0],
+            mainCat: qaMain,
+            subCat: qaSub,
+            category: qa.category,
+            amount: Number(qa.amount) || 0,
+            note: qa.label || 'บันทึกด่วน',
+            source: 'quick',
+          });
+          const count = store.getState().oneWriteQueue.length;
+          showToast(`⚡ เพิ่ม "${qa.label}" ลงคิวแล้ว (รวม ${count} รายการ)`, 'success', 1800);
+          return;
+        }
+
         local.submitting = true;
         render(container, store.getState());
         try {
@@ -553,11 +867,24 @@ export function createTransactionView() {
     return `${dateStr} ${timeStr}`;
   }
 
+  function commitEntryToQueue(entryPayload, summaryLabel) {
+    if (local.editingQueueId) {
+      store.updateOneWriteItem(local.editingQueueId, entryPayload);
+      local.editingQueueId = null;
+      showToast(`✅ อัปเดต "${summaryLabel}" ในคิวแล้ว`, 'success', 2000);
+    } else {
+      store.enqueueOneWrite(entryPayload);
+      const count = store.getState().oneWriteQueue.length;
+      showToast(`📦 เพิ่ม "${summaryLabel}" ลงคิวแล้ว (รวม ${count} รายการ)`, 'success', 2000);
+    }
+  }
+
   async function handleSave(container) {
     const typeMeta = TX_TYPES.find((t) => t.key === local.txTypeKey) || TX_TYPES[0];
     const timestamp = resolveTimestamp();
     const isTransfer = local.txTypeKey === '🔄 โอนย้ายกระเป๋า';
     const isSavings = local.txTypeKey === '🐷 เงินออม';
+    const useOneWrite = store.getState().writeMode === 'one_write' || Boolean(local.editingQueueId);
 
     // Validate before lock
     if (local.entryStyle === 'multi' && !isTransfer && !isSavings) {
@@ -575,6 +902,29 @@ export function createTransactionView() {
       );
       if (calc.netTotal <= 0) {
         showToast('ยอดสุทธิหลังหักส่วนลดต้องมากกว่า 0 บาท', 'warning');
+        return;
+      }
+
+      if (useOneWrite) {
+        const shopLabel = local.multiState.shop
+          ? `บิล ${local.multiState.shop} (${validItems.length} รายการ)`
+          : `บิลรวม ${validItems.length} รายการ`;
+        commitEntryToQueue(
+          {
+            kind: 'multi',
+            timestamp,
+            typeKey: local.txTypeKey,
+            sheetType: typeMeta.sheetType,
+            wallet: local.wallet,
+            shop: local.multiState.shop || '',
+            discount: Number(local.multiState.discount) || 0,
+            items: validItems,
+            source: 'form',
+          },
+          shopLabel
+        );
+        local.multiState = null;
+        render(container, store.getState());
         return;
       }
 
@@ -619,6 +969,28 @@ export function createTransactionView() {
         showToast(allocRes.error, 'warning');
         return;
       }
+
+      if (useOneWrite) {
+        commitEntryToQueue(
+          {
+            kind: 'savings',
+            timestamp,
+            typeKey: '🐷 เงินออม',
+            actionType: local.savingsAction,
+            wallet: local.wallet,
+            amount: numAmt,
+            note: local.note,
+            allocations: allocRes.allocations,
+            source: 'form',
+          },
+          `${local.savingsAction} ${formatCurrency(numAmt)}`
+        );
+        local.amount = '';
+        local.note = '';
+        render(container, store.getState());
+        return;
+      }
+
       local.submitting = true;
       render(container, store.getState());
       try {
@@ -660,6 +1032,46 @@ export function createTransactionView() {
       ? `${local.mainCat}: ${local.subCat}`
       : local.mainCat;
 
+    if (useOneWrite) {
+      if (isTransfer) {
+        commitEntryToQueue(
+          {
+            kind: 'transfer',
+            timestamp,
+            typeKey: '🔄 โอนย้ายกระเป๋า',
+            sheetType: 'โอนย้ายกระเป๋า',
+            fromWallet: local.fromWallet,
+            toWallet: local.toWallet,
+            amount: numAmt,
+            note: local.note,
+            source: 'form',
+          },
+          `โอน ${formatCurrency(numAmt)}`
+        );
+      } else {
+        commitEntryToQueue(
+          {
+            kind: 'single',
+            timestamp,
+            typeKey: local.txTypeKey,
+            sheetType: typeMeta.sheetType,
+            wallet: walletToSave,
+            mainCat: local.mainCat,
+            subCat: local.subCat,
+            category: fullCat,
+            amount: numAmt,
+            note: local.note,
+            source: 'form',
+          },
+          `${fullCat} ${formatCurrency(numAmt)}`
+        );
+      }
+      local.amount = '';
+      local.note = '';
+      render(container, store.getState());
+      return;
+    }
+
     local.submitting = true;
     render(container, store.getState());
     try {
@@ -689,5 +1101,13 @@ export function createTransactionView() {
     }
   }
 
-  return { render, unmount: () => {} };
+  return {
+    render,
+    unmount: () => {},
+    editQueueItem: (id) => {
+      const found = (store.getState().oneWriteQueue || []).find((it) => it.id === id);
+      if (found) loadQueueEntryIntoForm(found);
+    },
+    getEditingQueueId: () => local.editingQueueId,
+  };
 }

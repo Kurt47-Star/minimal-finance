@@ -80,6 +80,63 @@ export function showTransactionSuccessModal({ type, category, amount, wallet, no
   });
 }
 
+export function showOneWriteSuccessModal({
+  entryCount = 0,
+  rowCount = 0,
+  totalExpense = 0,
+  totalIncome = 0,
+  totalSavings = 0,
+  totalInvest = 0,
+  walletDiffs = [],
+  netBefore = 0,
+  netAfter = 0,
+  closeDay = false,
+}) {
+  const diffRowsHtml = (walletDiffs || [])
+    .map((d) => {
+      const sign = d.delta > 0 ? '+' : '';
+      const cls = d.delta > 0 ? 'text-income' : d.delta < 0 ? 'text-expense' : '';
+      return `
+        <div class="recheck-line" style="flex-wrap:wrap; gap:4px 8px;">
+          <span style="white-space:nowrap; font-weight:600;">${escapeHtml(d.wallet)}</span>
+          <span class="mono" style="margin-left:auto; white-space:nowrap;">
+            <span class="text-muted">${formatCurrency(d.before)}</span>
+            → <strong>${formatCurrency(d.after)}</strong>
+            <span class="${cls}" style="font-size:12px;">(${sign}${formatCurrency(d.delta)})</span>
+          </span>
+        </div>
+      `;
+    })
+    .join('');
+
+  openModal({
+    title: closeDay ? '🌙 ส่งข้อมูล & สรุปปิดวันเรียบร้อย' : '☁️ One Write สำเร็จใน 1 ครั้ง!',
+    bodyHtml: `
+      <div class="recheck-box">
+        <div class="recheck-line"><span>จำนวนรายการที่ส่ง</span><strong>${entryCount} รายการ (${rowCount} แถวในชีต)</strong></div>
+        ${totalExpense > 0 ? `<div class="recheck-line"><span>รายจ่ายรวม</span><strong class="mono text-expense">-${formatCurrency(totalExpense)}</strong></div>` : ''}
+        ${totalIncome > 0 ? `<div class="recheck-line"><span>รายรับรวม</span><strong class="mono text-income">+${formatCurrency(totalIncome)}</strong></div>` : ''}
+        ${totalSavings !== 0 ? `<div class="recheck-line"><span>เงินออมสุทธิ</span><strong class="mono text-savings">${totalSavings > 0 ? '+' : ''}${formatCurrency(totalSavings)}</strong></div>` : ''}
+        ${totalInvest > 0 ? `<div class="recheck-line"><span>เงินลงทุนรวม</span><strong class="mono text-invest">${formatCurrency(totalInvest)}</strong></div>` : ''}
+        ${diffRowsHtml ? `<div style="border-top:1px dashed var(--border-strong); margin:6px 0;"></div>${diffRowsHtml}` : ''}
+        <div class="recheck-line recheck-total">
+          <span>Net Wealth ล่าสุด</span>
+          <span class="mono">${formatCurrency(netAfter)}</span>
+        </div>
+      </div>
+      ${
+        closeDay
+          ? `<div class="callout" style="margin-top:4px;">✨ ปิดวันเรียบร้อย! ยอดกระเป๋าเงินและสถิติทุกหน้าถูกอัปเดตตรงกับ Google Sheets แล้ว</div>`
+          : ''
+      }
+    `,
+    footerHtml: `<button type="button" class="btn btn-primary" id="ow-ok-btn">เรียบร้อย</button>`,
+    onMount: () => {
+      document.getElementById('ow-ok-btn')?.addEventListener('click', closeModal);
+    },
+  });
+}
+
 export function openConnectionModal({ onConnected }) {
   const cfg = sheetsClient.getConfig();
 

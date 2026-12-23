@@ -295,6 +295,37 @@ function doPost(e) {
     // Mutating operations acquire script lock to prevent concurrent overwrite races
     lock.waitLock(15000);
 
+    if (action === 'batchCommit') {
+      var appends = req.appends || [];
+      var cellUpdates = req.cellUpdates || [];
+      var appendedRows = 0;
+      var updatedCells = 0;
+
+      appends.forEach(function (entry) {
+        if (!entry || !entry.sheetKey) return;
+        var bRows = entry.rows || [];
+        if (bRows.length === 0) return;
+        var bSheet = ensureWorksheet(ss, entry.sheetKey);
+        var bStart = bSheet.getLastRow() + 1;
+        var bCols = bRows[0].length;
+        bSheet.getRange(bStart, 1, bRows.length, bCols).setValues(bRows);
+        appendedRows += bRows.length;
+      });
+
+      cellUpdates.forEach(function (upd) {
+        if (!upd || !upd.sheetKey) return;
+        var uSheet = ensureWorksheet(ss, upd.sheetKey);
+        uSheet.getRange(Number(upd.row), Number(upd.col)).setValue(upd.value);
+        updatedCells += 1;
+      });
+
+      return jsonResponse({
+        ok: true,
+        appendedRows: appendedRows,
+        updatedCells: updatedCells,
+      });
+    }
+
     if (action === 'appendRows') {
       var sheet = ensureWorksheet(ss, req.sheetKey);
       var rows = req.rows || [];

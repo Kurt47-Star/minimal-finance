@@ -806,3 +806,148 @@ body.is-mobile .table-wrap {
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
 }
+
+/* ---------- Mobile One Write Sticky Pill & Review Sheet ---------- */
+body.is-mobile .ow-mobile-bar {
+  display: block;
+  position: sticky;
+  top: 56px;
+  z-index: 35;
+  padding: 4px 16px 6px;
+  background: var(--bg-canvas);
+}
+
+body.is-mobile .ow-mobile-bar.hidden {
+  display: none;
+}
+
+body.is-mobile .ow-mobile-pill-btn {
+  appearance: none;
+  border: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 16px;
+  background: var(--hero-grad);
+  color: #ffffff;
+  box-shadow: 0 8px 20px rgba(13, 148, 136, 0.3);
+  cursor: pointer;
+  text-align: left;
+  transition: transform var(--transition-fast);
+}
+
+body.is-mobile .ow-mobile-pill-btn:active {
+  transform: scale(0.985);
+}
+
+body.is-mobile .ow-mobile-pill-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+body.is-mobile .ow-mobile-pill-badge {
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+body.is-mobile .ow-mobile-pill-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+body.is-mobile .ow-mobile-pill-text strong {
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+body.is-mobile .ow-mobile-pill-text span {
+  font-size: 11.5px;
+  opacity: 0.92;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+body.is-mobile .ow-mobile-pill-cta {
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+body.is-mobile .ow-sheet-panel {
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+body.is-mobile .ow-sheet-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 4px;
+}
+
+body.is-mobile .ow-sheet-body .ow-list {
+  max-height: none;
+}
+
+body.is-mobile .ow-mode-bar {
+  gap: 8px;
+}
+
+body.is-mobile .ow-mode-bar .segmented {
+  flex: 1 1 210px;
+  display: flex;
+}
+
+body.is-mobile .ow-mode-bar .segmented .seg-btn {
+  flex: 1;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+
+body.is-mobile .ow-mode-bar .drawer-pill {
+  width: 100%;
+  justify-content: center;
+  min-height: 40px;
+  border-radius: 12px;
+}
+
+body.is-mobile .ow-panel .ow-empty {
+  display: none;
+}
+
+body.is-mobile #one-write-panel-root:has(.ow-empty) {
+  display: none;
+}
+
+body.is-mobile .ow-commit-bar {
+  flex-direction: column;
+}
+
+body.is-mobile .ow-commit-main,
+body.is-mobile .ow-commit-day {
+  width: 100%;
+  flex: none;
+  min-height: 48px;
+  border-radius: 14px;
+}
+

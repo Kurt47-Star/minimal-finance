@@ -14,6 +14,12 @@
  */
 
 import { createInitialMockSheets } from './mockData.js';
+import {
+  buildAiBulkParseRequest,
+  extractJsonFromAiReply,
+  normalizeAiParsedItems,
+  parseBulkTextLocally,
+} from '../services/oneWriteQueue.js';
 
 const STORAGE_CONFIG_KEY = 'mfp_bridge_config_v1';
 const STORAGE_MOCK_DB_KEY = 'mfp_demo_db_v1';
@@ -406,6 +412,213 @@ class SheetsClient {
       },
       { retries: 1 }
     );
+  }
+
+  /**
+   * Patch in-memory TTL cache after a successful optimistic write so we avoid
+   * triggering an extra 9-sheet fetchAll round-trip.
+   */
+  patchCache({ appends = [], cellUpdates = [] } = {}) {
+    const now = Date.now();
+    for (const entry of appends) {
+      if (!entry?.sheetKey || !Array.isArray(entry.rows) || entry.rows.length === 0) continue;
+      const hit = this.cache.get(entry.sheetKey);
+      if (!hit || !Array.isArray(hit.data)) continue;
+      if (entry.sheetKey === 'main' || entry.sheetKey === 'loans') {
+        hit.data = [...hit.data, ...entry.rows];
+      } else {
+        const headers = SHEET_HEADERS[entry.sheetKey] || [];
+        const newRecs = entry.rows.map((r) => {
+          const obj = {};
+          headers.forEach((h, idx) => {
+            obj[h] = r[idx] ?? '';
+          });
+          return obj;
+        });
+        hit.data = [...hit.data, ...newRecs];
+      }
+      hit.ts = now;
+    }
+
+    for (const upd of cellUpdates) {
+      if (!upd?.sheetKey) continue;
+      const hit = this.cache.get(upd.sheetKey);
+      if (!hit || !Array.isArray(hit.data)) continue;
+      if (upd.sheetKey === 'main' || upd.sheetKey === 'loans') {
+        const idx = Number(upd.row) - 1;
+        if (hit.data[idx]) {
+          const rowCopy = [...hit.data[idx]];
+          while (rowCopy.length < upd.col) rowCopy.push('');
+          rowCopy[upd.col - 1] = upd.value;
+          hit.data[idx] = rowCopy;
+        }
+      } else {
+        const headers = SHEET_HEADERS[upd.sheetKey] || [];
+        const recIdx = Number(upd.row) - 2;
+        if (hit.data[recIdx] && headers[upd.col - 1]) {
+          hit.data[recIdx] = { ...hit.data[recIdx], [headers[upd.col - 1]]: upd.value };
+        }
+      }
+      hit.ts = now;
+    }
+  }
+
+  /**
+   * Commit multiple sheet appends and/or cell updates in ONE atomic request.
+   * - If there are no cellUpdates and only 1 sheet append, uses `appendRows` directly
+   *   so existing Apps Script deployments work without needing a redeploy.
+   * - If cellUpdates exist, tries `batchCommit` first and falls back smoothly if an older
+   *   Apps Script deployment doesn't have `batchCommit` yet.
+   */
+  async batchCommit({ appends = [], cellUpdates = [] } = {}) {
+    const cleanAppends = appends.filter((a) => a?.sheetKey && Array.isArray(a.rows) && a.rows.length > 0);
+    const cleanUpdates = cellUpdates.filter((u) => u?.sheetKey && Number(u.row) > 0 && Number(u.col) > 0);
+
+    if (cleanAppends.length === 0 && cleanUpdates.length === 0) {
+      return { ok: true, usedFallback: false };
+    }
+
+    if (this.isDemoMode()) {
+      const db = this.loadDemoDb();
+      for (const entry of cleanAppends) {
+        if (entry.sheetKey === 'main' || entry.sheetKey === 'loans') {
+          db[entry.sheetKey].push(...entry.rows);
+        } else {
+          const headers = SHEET_HEADERS[entry.sheetKey] || [];
+          for (const r of entry.rows) {
+            const obj = {};
+            headers.forEach((h, idx) => {
+              obj[h] = r[idx] ?? '';
+            });
+            db[entry.sheetKey].push(obj);
+          }
+        }
+      }
+      for (const upd of cleanUpdates) {
+        if (upd.sheetKey === 'main' || upd.sheetKey === 'loans') {
+          const idx = upd.row - 1;
+          if (db[upd.sheetKey][idx]) {
+            while (db[upd.sheetKey][idx].length < upd.col) db[upd.sheetKey][idx].push('');
+            db[upd.sheetKey][idx][upd.col - 1] = upd.value;
+          }
+        } else {
+          const headers = SHEET_HEADERS[upd.sheetKey] || [];
+          const recIdx = upd.row - 2;
+          if (db[upd.sheetKey][recIdx] && headers[upd.col - 1]) {
+            db[upd.sheetKey][recIdx][headers[upd.col - 1]] = upd.value;
+          }
+        }
+      }
+      this.saveDemoDb(db);
+      this.patchCache({ appends: cleanAppends, cellUpdates: cleanUpdates });
+      return { ok: true, usedFallback: false };
+    }
+
+    // Fast path: 1 sheet append and 0 cell updates -> standard `appendRows` (1 HTTP request, zero redeploy)
+    if (cleanUpdates.length === 0 && cleanAppends.length === 1) {
+      await this.callBridge({
+        action: 'appendRows',
+        sheetKey: cleanAppends[0].sheetKey,
+        rows: cleanAppends[0].rows,
+      });
+      this.patchCache({ appends: cleanAppends });
+      return { ok: true, usedFallback: false };
+    }
+
+    // Full atomic batch path (appends + Goal cell updates in 1 HTTP request)
+    try {
+      await this.callBridge({
+        action: 'batchCommit',
+        appends: cleanAppends,
+        cellUpdates: cleanUpdates,
+      });
+      this.patchCache({ appends: cleanAppends, cellUpdates: cleanUpdates });
+      return { ok: true, usedFallback: false };
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (!msg.includes('Unsupported action')) {
+        throw err;
+      }
+      // Graceful fallback for older Apps Script deployments without `batchCommit`
+      for (const entry of cleanAppends) {
+        await this.callBridge({
+          action: 'appendRows',
+          sheetKey: entry.sheetKey,
+          rows: entry.rows,
+        });
+      }
+      for (const upd of cleanUpdates) {
+        await this.callBridge({
+          action: 'updateCell',
+          sheetKey: upd.sheetKey,
+          row: upd.row,
+          col: upd.col,
+          value: upd.value,
+        });
+      }
+      this.patchCache({ appends: cleanAppends, cellUpdates: cleanUpdates });
+      return { ok: true, usedFallback: true };
+    }
+  }
+
+  /**
+   * Parse freeform Thai/English text into structured One Write queue entries using Gemini AI
+   * (with local parser fallback in Demo Mode).
+   */
+  async parseBulkTransactionsAI({
+    text,
+    wallets = [],
+    categoryDict = {},
+    todayDate = '',
+    nowTime = '12:00:00',
+    defaultWallet = '',
+  }) {
+    if (this.isDemoMode()) {
+      const items = parseBulkTextLocally(text, {
+        wallets,
+        categoryDict,
+        defaultWallet,
+        defaultDate: todayDate,
+        defaultTime: nowTime,
+      });
+      return { ok: true, model: 'demo-local-parser', items };
+    }
+
+    const { prompt, summaryContext } = buildAiBulkParseRequest({
+      text,
+      wallets,
+      categoryDict,
+      todayDate,
+      nowTime,
+      defaultWallet,
+    });
+
+    const res = await this.askAI({ prompt, summaryContext });
+    const parsedJson = extractJsonFromAiReply(res?.answer || '');
+    const items = normalizeAiParsedItems(parsedJson, {
+      wallets,
+      categoryDict,
+      defaultWallet,
+      defaultDate: todayDate,
+      defaultTime: nowTime,
+    });
+
+    if (items.length === 0) {
+      // Fallback to local parser if Gemini returned unexpected format
+      const fallbackItems = parseBulkTextLocally(text, {
+        wallets,
+        categoryDict,
+        defaultWallet,
+        defaultDate: todayDate,
+        defaultTime: nowTime,
+      });
+      if (fallbackItems.length > 0) {
+        return { ok: true, model: `${res?.model || 'gemini'} (fallback)`, items: fallbackItems };
+      }
+      throw new Error('AI ไม่พบรายการที่มีจำนวนเงินชัดเจน ลองพิมพ์ เช่น "กาแฟ 65 ทรูมันนี่, ข้าวเที่ยง 70 กรุงไทย"');
+    }
+
+    return { ok: true, model: res?.model || 'gemini', items };
   }
 
   /**
