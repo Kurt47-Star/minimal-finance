@@ -12,10 +12,13 @@ import {
   computeGoalsSummary,
   computeSpendingInsights,
   computeWalletBalances,
+  encodeReceivableDescWithGoal,
   evaluateBudgets,
   filterTransactionsByCycle,
   findMatchingAdvanceRow,
+  isSavingsWallet,
   normalizeTransactions,
+  parseReceivableGoal,
 } from '../js/services/financeEngine.js';
 import {
   buildBillMeta,
@@ -116,6 +119,48 @@ describe('Wallet Balances, Savings Pool, and Cross-Wallet Transfers', () => {
     // ออมสิน: net savings flow = 3500
     expect(balances['🌸 ออมสิน']).toBe(3500);
     expect(netWealth).toBe(19900);
+  });
+
+  it('tracks receivables (เงินทดจ่าย / รับคืนเงินทดจ่าย) across ออมสิน, เงินสด, and cross-wallet repayments', () => {
+    const wallets = [...DEFAULT_WALLETS, '💵 เงินสด'];
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-12-01 09:00:00', 'รายรับ', 'เงินเดือน', 10000, '', '🏦 กรุงไทย', ''],
+      ['2026-12-02 10:00:00', 'เงินออม', 'บริหารเงินออม: ฝากเงินเพิ่ม [เงินฉุกเฉิน]', 4000, '', '🏦 กรุงไทย', ''],
+      // Lend 1000 from ออมสิน (borrowed from Goal)
+      ['2026-12-03 11:00:00', '🤝 เงินทดจ่าย', 'ลูกหนี้: นนท์ [ยืม Goal: เงินฉุกเฉิน]', 1000, 'หารบิล: ตั๋วเครื่องบิน (ยืมจาก Goal: เงินฉุกเฉิน)', '🌸 ออมสิน', ''],
+      // Lend 500 from กรุงไทย, repaid into เงินสด
+      ['2026-12-04 12:00:00', '🤝 เงินทดจ่าย', 'ลูกหนี้: มิ้นท์', 500, 'หารบิล: ค่าข้าว', '🏦 กรุงไทย', ''],
+      ['2026-12-05 13:00:00', '🤝 รับคืนเงินทดจ่าย', 'ลูกหนี้: มิ้นท์', 500, 'ได้รับคืนเงินทดจ่าย: ค่าข้าว', '💵 เงินสด', ''],
+      // Repay 1000 back into ออมสิน
+      ['2026-12-06 14:00:00', '🤝 รับคืนเงินทดจ่าย', 'ลูกหนี้: นนท์ [คืน Goal: เงินฉุกเฉิน]', 1000, 'ได้รับคืนเงินทดจ่าย: ตั๋วเครื่องบิน (คืนเข้า Goal: เงินฉุกเฉิน)', '🌸 ออมสิน', ''],
+    ]);
+
+    // Ensure เงินทดจ่าย with ออมสิน/Goal note never pollutes savings deposits
+    const sav = calculateSavingsMetrics(txs);
+    expect(sav.deposits).toBe(4000);
+    expect(sav.netFlow).toBe(4000);
+
+    const { balances, netWealth } = computeWalletBalances(txs, wallets);
+    expect(balances['🏦 กรุงไทย']).toBe(5500); // 10000 - 4000 - 500
+    expect(balances['💵 เงินสด']).toBe(500); // +500 repayment
+    expect(balances['🌸 ออมสิน']).toBe(4000); // 4000 - 1000 + 1000
+    expect(netWealth).toBe(10000);
+  });
+
+  it('encodes and parses Receivable Goal tags cleanly', () => {
+    expect(isSavingsWallet('🌸 ออมสิน')).toBe(true);
+    expect(isSavingsWallet('💵 เงินสด')).toBe(false);
+
+    const encoded = encodeReceivableDescWithGoal('ค่าตั๋วเครื่องบิน', 'เงินฉุกเฉิน');
+    expect(encoded).toBe('ค่าตั๋วเครื่องบิน [Goal: เงินฉุกเฉิน]');
+
+    const parsed = parseReceivableGoal(encoded);
+    expect(parsed).toEqual({ cleanDesc: 'ค่าตั๋วเครื่องบิน', goalName: 'เงินฉุกเฉิน' });
+
+    // Re-encoding replaces existing tag instead of duplicating
+    expect(encodeReceivableDescWithGoal(encoded, 'ท่องเที่ยว')).toBe('ค่าตั๋วเครื่องบิน [Goal: ท่องเที่ยว]');
+    expect(parseReceivableGoal('ค่าหมูกระทะ')).toEqual({ cleanDesc: 'ค่าหมูกระทะ', goalName: '' });
   });
 });
 

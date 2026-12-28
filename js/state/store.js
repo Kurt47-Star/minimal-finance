@@ -14,9 +14,12 @@ import {
   calculateEmiSchedule,
   calculateSavingsMetrics,
   computeWalletBalances,
+  encodeReceivableDescWithGoal,
   findMatchingAdvanceRow,
+  isSavingsWallet,
   normalizeLoans,
   normalizeTransactions,
+  parseReceivableGoal,
 } from '../services/financeEngine.js';
 import { buildBillMeta, prorateDiscount } from '../services/billCodec.js';
 import {
@@ -744,33 +747,92 @@ class AppStore {
     await this.syncAll({ forceRefresh: true });
   }
 
-  async addReceivable({ debtor, desc, amount, wallet }) {
+  async addReceivable({ debtor, desc, amount, wallet, sourceGoal = '' }) {
     const now = getNowBangkok();
     const id = `R-${now.dateStr.replace(/-/g, '')}-${Math.random().toString(16).slice(2, 5).toUpperCase()}`;
-    await sheetsClient.appendRows('receivables', [
-      [id, debtor.trim(), desc.trim(), Number(amount), wallet, now.timestamp, '⏳ รอคืน', ''],
-    ]);
-    await sheetsClient.appendRows('main', [
-      [now.timestamp, '🤝 เงินทดจ่าย', `ลูกหนี้: ${debtor.trim()}`, Number(amount), `หารบิล: ${desc.trim()}`, wallet, ''],
-    ]);
+    const cleanDebtor = debtor.trim();
+    const cleanDesc = desc.trim();
+    const numAmt = round2(Number(amount));
+    const isSav = isSavingsWallet(wallet);
+    const cleanGoal = isSav ? String(sourceGoal || '').trim() : '';
+
+    const storedDesc = cleanGoal ? encodeReceivableDescWithGoal(cleanDesc, cleanGoal) : cleanDesc;
+    const mainCat =
+      cleanGoal && cleanGoal !== GENERAL_SAVINGS_SLOT
+        ? `ลูกหนี้: ${cleanDebtor} [ยืม Goal: ${cleanGoal}]`
+        : `ลูกหนี้: ${cleanDebtor}`;
+    const mainNote = cleanGoal
+      ? `หารบิล: ${cleanDesc} (ยืมจาก Goal: ${cleanGoal})`
+      : `หารบิล: ${cleanDesc}`;
+
+    const cellUpdates = [];
+    if (cleanGoal && cleanGoal !== GENERAL_SAVINGS_SLOT) {
+      const goalObj = this.state.goals.find((g) => g.name === cleanGoal);
+      if (goalObj) {
+        const nextSaved = Math.max(0, round2((Number(goalObj.saved) || 0) - numAmt));
+        cellUpdates.push({ sheetKey: 'goals', row: goalObj.sheetRow, col: 4, value: nextSaved });
+      }
+    }
+
+    await sheetsClient.batchCommit({
+      appends: [
+        {
+          sheetKey: 'receivables',
+          rows: [[id, cleanDebtor, storedDesc, numAmt, wallet, now.timestamp, '⏳ รอคืน', '']],
+        },
+        {
+          sheetKey: 'main',
+          rows: [[now.timestamp, '🤝 เงินทดจ่าย', mainCat, numAmt, mainNote, wallet, '']],
+        },
+      ],
+      cellUpdates,
+    });
     await this.syncAll({ forceRefresh: false });
   }
 
-  async markReceivablePaid(receivable, receiveWallet) {
+  async markReceivablePaid(receivable, receiveWallet, { targetGoal = '' } = {}) {
     const nowStr = getNowBangkok().timestamp;
-    await sheetsClient.updateCell('receivables', receivable.sheetRow, 7, '✅ คืนแล้ว');
-    await sheetsClient.updateCell('receivables', receivable.sheetRow, 8, nowStr);
-    await sheetsClient.appendRows('main', [
-      [
-        nowStr,
-        '🤝 รับคืนเงินทดจ่าย',
-        `ลูกหนี้: ${receivable.debtor}`,
-        Number(receivable.amount),
-        `ได้รับคืนเงินทดจ่าย: ${receivable.desc}`,
-        receiveWallet,
-        '',
+    const numAmt = round2(Number(receivable.amount));
+    const { cleanDesc } = parseReceivableGoal(receivable.desc);
+    const isSav = isSavingsWallet(receiveWallet);
+    const cleanGoal = isSav ? String(targetGoal || '').trim() : '';
+
+    const mainCat =
+      cleanGoal && cleanGoal !== GENERAL_SAVINGS_SLOT
+        ? `ลูกหนี้: ${receivable.debtor} [คืน Goal: ${cleanGoal}]`
+        : `ลูกหนี้: ${receivable.debtor}`;
+    const mainNote = cleanGoal
+      ? `ได้รับคืนเงินทดจ่าย: ${cleanDesc} (คืนเข้า Goal: ${cleanGoal})`
+      : `ได้รับคืนเงินทดจ่าย: ${cleanDesc}`;
+
+    const paidAtInfo = cleanGoal
+      ? `${nowStr} (คืนเข้า ${receiveWallet} • Goal: ${cleanGoal})`
+      : receiveWallet && receiveWallet !== receivable.wallet
+      ? `${nowStr} (คืนเข้า ${receiveWallet})`
+      : nowStr;
+
+    const cellUpdates = [
+      { sheetKey: 'receivables', row: receivable.sheetRow, col: 7, value: '✅ คืนแล้ว' },
+      { sheetKey: 'receivables', row: receivable.sheetRow, col: 8, value: paidAtInfo },
+    ];
+
+    if (cleanGoal && cleanGoal !== GENERAL_SAVINGS_SLOT) {
+      const goalObj = this.state.goals.find((g) => g.name === cleanGoal);
+      if (goalObj) {
+        const nextSaved = Math.max(0, round2((Number(goalObj.saved) || 0) + numAmt));
+        cellUpdates.push({ sheetKey: 'goals', row: goalObj.sheetRow, col: 4, value: nextSaved });
+      }
+    }
+
+    await sheetsClient.batchCommit({
+      appends: [
+        {
+          sheetKey: 'main',
+          rows: [[nowStr, '🤝 รับคืนเงินทดจ่าย', mainCat, numAmt, mainNote, receiveWallet, '']],
+        },
       ],
-    ]);
+      cellUpdates,
+    });
     await this.syncAll({ forceRefresh: false });
   }
 

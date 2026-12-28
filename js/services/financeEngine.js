@@ -178,7 +178,7 @@ export function calculateSavingsMetrics(transactions) {
   const depTypeRe = /ออม|save|saving/i;
   const depCatRe = /ฝากออม|ออมเงิน|เงินออม|เก็บออม|aomsin|ออมสิน/i;
   const depNoteRe = /ออมสิน|aomsin|เงินออม/i;
-  const depExcludeRe = /ถอน|กู้|คืน|รายจ่าย|โอนย้าย|transfer|ปรับยอด/i;
+  const depExcludeRe = /ถอน|กู้|คืน|รายจ่าย|โอนย้าย|transfer|ปรับยอด|เงินทดจ่าย/i;
 
   const withdrawRe = /ถอน.*ออม|ออม.*ถอน/i;
   const loanRe = /กู้.*ออม|ออม.*กู้/i;
@@ -217,6 +217,29 @@ export function calculateSavingsMetrics(transactions) {
   };
 }
 
+export function isSavingsWallet(walletName) {
+  return /ออมสิน|aomsin/i.test(String(walletName || ''));
+}
+
+export function encodeReceivableDescWithGoal(desc, goalName) {
+  const { cleanDesc } = parseReceivableGoal(desc);
+  const cleanGoal = String(goalName || '').trim();
+  if (!cleanGoal) return cleanDesc;
+  return `${cleanDesc} [Goal: ${cleanGoal}]`;
+}
+
+export function parseReceivableGoal(desc) {
+  const raw = String(desc || '').trim();
+  const match = raw.match(/\s*\[Goal:\s*([^\]]+)\]\s*$/i);
+  if (!match) {
+    return { cleanDesc: raw, goalName: '' };
+  }
+  return {
+    cleanDesc: raw.slice(0, match.index).trim(),
+    goalName: match[1].trim(),
+  };
+}
+
 export function isTransferType(rowType) {
   const t = String(rowType || '').trim().toLowerCase();
   return t.includes('โอนย้าย') || t.includes('transfer');
@@ -247,7 +270,7 @@ export function isWalletOutflowType(rowType) {
 
 /**
  * Compute live balances across all configured wallets and total Net Wealth.
- * Matches app.py `compute_wallet_balances` including `ออมสิน` sync and transfer matching.
+ * Matches app.py `compute_wallet_balances` including `ออมสิน` sync, receivables on any wallet, and transfer matching.
  */
 export function computeWalletBalances(transactions, walletList) {
   const wallets = Array.isArray(walletList) && walletList.length > 0 ? walletList : DEFAULT_WALLETS;
@@ -260,12 +283,20 @@ export function computeWalletBalances(transactions, walletList) {
 
   for (const w of wallets) {
     const wRows = (transactions || []).filter((tx) => tx.wallet === w);
-    if (w.includes('ออมสิน')) {
+    if (isSavingsWallet(w)) {
       let adjIn = 0;
       let adjOut = 0;
       for (const tx of wRows) {
-        if (String(tx.type).includes('ปรับยอดเพิ่ม')) adjIn += Number(tx.amount) || 0;
-        if (String(tx.type).includes('ปรับยอดลด')) adjOut += Number(tx.amount) || 0;
+        const t = String(tx.type || '');
+        const amt = Number(tx.amount) || 0;
+        if (t.includes('ปรับยอดเพิ่ม') || t.includes('รับคืนเงินทดจ่าย')) adjIn += amt;
+        if (
+          t.includes('ปรับยอดลด') ||
+          t.includes('รายจ่าย') ||
+          (t.includes('เงินทดจ่าย') && !t.includes('รับคืน'))
+        ) {
+          adjOut += amt;
+        }
       }
       balances[w] = round2(savTarget + adjIn - adjOut);
     } else {
