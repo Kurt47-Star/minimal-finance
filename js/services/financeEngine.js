@@ -407,6 +407,7 @@ export function computeDashboardMetrics(cycleTransactions) {
   let income = 0;
   let expenses = 0;
   let investments = 0;
+  const incomeRows = [];
   const expenseRows = [];
 
   for (const tx of cycleTransactions || []) {
@@ -422,6 +423,7 @@ export function computeDashboardMetrics(cycleTransactions) {
 
     if (incRe.test(t) && !incExclRe.test(t)) {
       income += amt;
+      incomeRows.push(tx);
     }
 
     const isExp =
@@ -440,6 +442,7 @@ export function computeDashboardMetrics(cycleTransactions) {
     investments: round2(investments),
     savingsFlow: savings.netFlow,
     savingsDetail: savings,
+    incomeRows,
     expenseRows,
   };
 }

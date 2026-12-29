@@ -103,8 +103,11 @@ export function createDashboardView() {
     budgetEditorOpen: false,
     budgetDraft: null,
     dailyViewBy: 'mainCat', // 'mainCat' | 'subCat' | 'pillars'
-    dailyExcludedMainCats: new Set(),
-    dailyExcludedSubCats: new Set(),
+    dailyFlowType: 'expense', // 'expense' | 'income'
+    dailyExclusionsByFlow: {
+      expense: { main: new Set(), sub: new Set() },
+      income: { main: new Set(), sub: new Set() },
+    },
     dailySubPanelOpen: false,
     dailyBarMode: 'grouped', // 'grouped' | 'stacked'
     dailySeriesOn: { income: true, expense: true, savings: true, investment: true },
@@ -604,19 +607,23 @@ export function createDashboardView() {
         ${
           isVisible('daily_cashflow')
             ? (() => {
-                const dailyExpRowsAll = metrics.expenseRows || [];
+                const isIncomeFlow = local.dailyFlowType === 'income';
+                const flowExcl = local.dailyExclusionsByFlow[local.dailyFlowType] || local.dailyExclusionsByFlow.expense;
+                const dailySourceRowsAll = isIncomeFlow
+                  ? metrics.incomeRows || []
+                  : metrics.expenseRows || [];
                 const mainTotalsMap = new Map();
-                for (const r of dailyExpRowsAll) {
+                for (const r of dailySourceRowsAll) {
                   mainTotalsMap.set(r.mainCat, round2((mainTotalsMap.get(r.mainCat) || 0) + (Number(r.amount) || 0)));
                 }
                 const dailyMainRanked = [...mainTotalsMap.entries()].sort((a, b) => b[1] - a[1]);
                 const validMainSet = new Set(dailyMainRanked.map(([m]) => m));
-                for (const ex of [...local.dailyExcludedMainCats]) {
-                  if (!validMainSet.has(ex)) local.dailyExcludedMainCats.delete(ex);
+                for (const ex of [...flowExcl.main]) {
+                  if (!validMainSet.has(ex)) flowExcl.main.delete(ex);
                 }
 
-                const dailyAfterMain = dailyExpRowsAll.filter(
-                  (r) => !local.dailyExcludedMainCats.has(r.mainCat)
+                const dailyAfterMain = dailySourceRowsAll.filter(
+                  (r) => !flowExcl.main.has(r.mainCat)
                 );
 
                 // Rank sub-categories (keyed by "mainCat: subCat")
@@ -627,18 +634,18 @@ export function createDashboardView() {
                 }
                 const dailySubRanked = [...subTotalsMap.entries()].sort((a, b) => b[1] - a[1]);
                 const validSubSet = new Set(dailySubRanked.map(([k]) => k));
-                for (const ex of [...local.dailyExcludedSubCats]) {
-                  if (!validSubSet.has(ex)) local.dailyExcludedSubCats.delete(ex);
+                for (const ex of [...flowExcl.sub]) {
+                  if (!validSubSet.has(ex)) flowExcl.sub.delete(ex);
                 }
 
                 const dailyCatFiltered = dailyAfterMain.filter(
-                  (r) => !local.dailyExcludedSubCats.has(`${r.mainCat}: ${r.subCat}`)
+                  (r) => !flowExcl.sub.has(`${r.mainCat}: ${r.subCat}`)
                 );
 
-                const allCatTotal = round2(dailyExpRowsAll.reduce((s, r) => s + (Number(r.amount) || 0), 0));
+                const allCatTotal = round2(dailySourceRowsAll.reduce((s, r) => s + (Number(r.amount) || 0), 0));
                 const catTotal = round2(dailyCatFiltered.reduce((s, r) => s + (Number(r.amount) || 0), 0));
-                const excludedMainCount = local.dailyExcludedMainCats.size;
-                const excludedSubCount = local.dailyExcludedSubCats.size;
+                const excludedMainCount = flowExcl.main.size;
+                const excludedSubCount = flowExcl.sub.size;
                 const totalExcludedCount = excludedMainCount + excludedSubCount;
                 const excludedAmount = round2(Math.max(0, allCatTotal - catTotal));
                 const catDays = new Set(dailyCatFiltered.map((r) => String(r.dateOnly || r.date).slice(0, 10))).size;
@@ -647,6 +654,8 @@ export function createDashboardView() {
                 const isCatView = local.dailyViewBy !== 'pillars';
                 const showSubChips = local.dailyViewBy === 'subCat' || local.dailySubPanelOpen;
                 const hasData = isCatView ? dailyCatFiltered.length > 0 : dailyCashflow.length > 0;
+                const flowLabel = isIncomeFlow ? 'รายรับรวม' : 'รายจ่ายรวม';
+                const flowAmtClass = isIncomeFlow ? 'text-income' : 'text-expense';
 
                 return `
           <section id="dash-chart-daily_cashflow" class="card stack-sm">
@@ -656,9 +665,9 @@ export function createDashboardView() {
                 <p class="card-subtitle">
                   ${
                     isCatView
-                      ? `รวม <strong class="mono text-expense">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)${
+                      ? `${flowLabel} <strong class="mono ${flowAmtClass}">${formatCurrency(catTotal)}</strong> • เฉลี่ย <strong class="mono">${formatCurrency(catAvgPerDay)}/วัน</strong> (${catDays} วัน)${
                           totalExcludedCount > 0
-                            ? ` • <span class="text-income">ตัดออก ${totalExcludedCount} รายการ (-${formatCurrency(excludedAmount, 0)})</span>`
+                            ? ` • <span class="${isIncomeFlow ? 'text-warning' : 'text-income'}">ตัดออก ${totalExcludedCount} หมวด (-${formatCurrency(excludedAmount, 0)})</span>`
                             : ''
                         }`
                       : `กระแสเงินสดรายวัน 4 เสา (รายรับ • รายจ่าย • ออม • ลงทุน)`
@@ -666,6 +675,16 @@ export function createDashboardView() {
                 </p>
               </div>
               <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                ${
+                  isCatView
+                    ? `
+                  <div class="segmented" id="daily-flow-type-seg" title="เลือกดูรายจ่ายหรือรายรับ">
+                    <button type="button" class="seg-btn ${!isIncomeFlow ? 'active' : ''}" data-flow="expense">💸 รายจ่าย</button>
+                    <button type="button" class="seg-btn ${isIncomeFlow ? 'active' : ''}" data-flow="income">📥 รายรับ</button>
+                  </div>
+                `
+                    : ''
+                }
                 <div class="segmented" id="daily-view-by-seg">
                   <button type="button" class="seg-btn ${local.dailyViewBy === 'mainCat' ? 'active' : ''}" data-viewby="mainCat">🎨 หมวดหลัก</button>
                   <button type="button" class="seg-btn ${local.dailyViewBy === 'subCat' ? 'active' : ''}" data-viewby="subCat">🔖 หมวดย่อย</button>
@@ -683,7 +702,7 @@ export function createDashboardView() {
                   <div class="chip-list" id="daily-cat-toggles">
                     ${dailyMainRanked
                       .map(([m, amt], idx) => {
-                        const excluded = local.dailyExcludedMainCats.has(m);
+                        const excluded = flowExcl.main.has(m);
                         const color = CHART_PALETTE[idx % CHART_PALETTE.length];
                         return `
                           <button
@@ -708,7 +727,7 @@ export function createDashboardView() {
                     ${
                       local.dailyViewBy === 'mainCat' && dailySubRanked.length > 0
                         ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-daily-subpanel" style="padding:4px 9px; font-size:12px;">
-                            🔖 เลือกหมวดย่อย (${dailySubRanked.length - excludedSubCount}/${dailySubRanked.length}) ${showSubChips ? '▴' : '▾'}
+                            🔖 เลือกหมวดย่อย${isIncomeFlow ? 'รายรับ' : ''} (${dailySubRanked.length - excludedSubCount}/${dailySubRanked.length}) ${showSubChips ? '▴' : '▾'}
                           </button>`
                         : ''
                     }
@@ -725,12 +744,12 @@ export function createDashboardView() {
                     ? `
                   <div style="padding:8px 10px; border-radius:10px; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle);">
                     <div style="font-size:11.5px; font-weight:600; color:var(--text-muted); margin-bottom:6px;">
-                      🔖 เลือก/ตัดออกหมวดหมู่ย่อย (กดเลือกได้หลายหมวดพร้อมกัน):
+                      🔖 เลือก/ตัดออกหมวดหมู่ย่อย${isIncomeFlow ? 'ของรายรับ' : ''} (กดเลือกได้หลายหมวดพร้อมกัน):
                     </div>
                     <div class="chip-list" id="daily-sub-toggles">
                       ${dailySubRanked
                         .map(([subKey, amt]) => {
-                          const excluded = local.dailyExcludedSubCats.has(subKey);
+                          const excluded = flowExcl.sub.has(subKey);
                           return `
                             <button
                               type="button"
@@ -1563,14 +1582,21 @@ export function createDashboardView() {
               dailyCashflow,
               local.dailyBarMode,
               local.dailySeriesOn,
-              metrics.expenseRows
+              metrics.expenseRows,
+              metrics.incomeRows
             );
           }
         } else {
-          const catFiltered = (metrics.expenseRows || []).filter(
+          const flowExcl =
+            local.dailyExclusionsByFlow[local.dailyFlowType] || local.dailyExclusionsByFlow.expense;
+          const srcRows =
+            local.dailyFlowType === 'income'
+              ? metrics.incomeRows || []
+              : metrics.expenseRows || [];
+          const catFiltered = srcRows.filter(
             (r) =>
-              !local.dailyExcludedMainCats.has(r.mainCat) &&
-              !local.dailyExcludedSubCats.has(`${r.mainCat}: ${r.subCat}`)
+              !flowExcl.main.has(r.mainCat) &&
+              !flowExcl.sub.has(`${r.mainCat}: ${r.subCat}`)
           );
           if (catFiltered.length > 0) {
             renderDailyCategoryBarChart(dailyChartEl, catFiltered, local.dailyViewBy);
@@ -1758,6 +1784,13 @@ export function createDashboardView() {
       });
     });
 
+    container.querySelector('#daily-flow-type-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-flow]');
+      if (!btn) return;
+      local.dailyFlowType = btn.dataset.flow === 'income' ? 'income' : 'expense';
+      render(container, store.getState());
+    });
+
     container.querySelector('#daily-view-by-seg')?.addEventListener('click', (e) => {
       const btn = e.target.closest('.seg-btn');
       if (!btn) return;
@@ -1769,10 +1802,11 @@ export function createDashboardView() {
       const btn = e.target.closest('[data-toggle-daily-cat]');
       if (!btn) return;
       const cat = btn.dataset.toggleDailyCat;
-      if (local.dailyExcludedMainCats.has(cat)) {
-        local.dailyExcludedMainCats.delete(cat);
+      const flowExcl = local.dailyExclusionsByFlow[local.dailyFlowType] || local.dailyExclusionsByFlow.expense;
+      if (flowExcl.main.has(cat)) {
+        flowExcl.main.delete(cat);
       } else {
-        local.dailyExcludedMainCats.add(cat);
+        flowExcl.main.add(cat);
       }
       render(container, store.getState());
     });
@@ -1781,10 +1815,11 @@ export function createDashboardView() {
       const btn = e.target.closest('[data-toggle-daily-sub]');
       if (!btn) return;
       const subKey = btn.dataset.toggleDailySub;
-      if (local.dailyExcludedSubCats.has(subKey)) {
-        local.dailyExcludedSubCats.delete(subKey);
+      const flowExcl = local.dailyExclusionsByFlow[local.dailyFlowType] || local.dailyExclusionsByFlow.expense;
+      if (flowExcl.sub.has(subKey)) {
+        flowExcl.sub.delete(subKey);
       } else {
-        local.dailyExcludedSubCats.add(subKey);
+        flowExcl.sub.add(subKey);
       }
       render(container, store.getState());
     });
@@ -1795,8 +1830,9 @@ export function createDashboardView() {
     });
 
     container.querySelector('#btn-daily-cat-reset')?.addEventListener('click', () => {
-      local.dailyExcludedMainCats.clear();
-      local.dailyExcludedSubCats.clear();
+      const flowExcl = local.dailyExclusionsByFlow[local.dailyFlowType] || local.dailyExclusionsByFlow.expense;
+      flowExcl.main.clear();
+      flowExcl.sub.clear();
       render(container, store.getState());
     });
 
@@ -2091,12 +2127,12 @@ export function createDashboardView() {
     });
   }
 
-  function renderDailyCashflowChart(el, dailySeries, mode, seriesOn, expenseRows = []) {
+  function renderDailyCashflowChart(el, dailySeries, mode, seriesOn, expenseRows = [], incomeRows = []) {
     const tc = getThemeColors();
     const stackKey = mode === 'stacked' ? 'cashflow' : undefined;
     const radius = mode === 'stacked' ? [0, 0, 0, 0] : [5, 5, 0, 0];
 
-    // Pre-index daily expense category breakdown for rich hover tooltips
+    // Pre-index daily expense & income category breakdowns for rich hover tooltips
     const dayCatMap = new Map();
     for (const tx of expenseRows || []) {
       const d = String(tx.dateOnly || tx.date || '').slice(0, 10);
@@ -2104,6 +2140,16 @@ export function createDashboardView() {
       if (!dayCatMap.has(d)) dayCatMap.set(d, new Map());
       const m = dayCatMap.get(d);
       m.set(tx.mainCat, round2((m.get(tx.mainCat) || 0) + (Number(tx.amount) || 0)));
+    }
+
+    const dayIncCatMap = new Map();
+    for (const tx of incomeRows || []) {
+      const d = String(tx.dateOnly || tx.date || '').slice(0, 10);
+      if (!d) continue;
+      if (!dayIncCatMap.has(d)) dayIncCatMap.set(d, new Map());
+      const m = dayIncCatMap.get(d);
+      const label = tx.subCat && tx.subCat !== 'ทั่วไป' ? `${tx.mainCat}: ${tx.subCat}` : tx.mainCat;
+      m.set(label, round2((m.get(label) || 0) + (Number(tx.amount) || 0)));
     }
 
     const rawDefs = [
@@ -2131,6 +2177,18 @@ export function createDashboardView() {
                 `<div style="display:flex; justify-content:space-between; gap:14px;"><span>${p.marker}${escapeHtml(p.seriesName)}</span><strong>${formatCurrency(p.value)}</strong></div>`
             )
             .join('');
+          const incCats = dayIncCatMap.get(dateStr);
+          let incHtml = '';
+          if (incCats && incCats.size > 0) {
+            const topInc = [...incCats.entries()]
+              .sort((a, b) => b[1] - a[1])
+              .map(
+                ([c, v]) =>
+                  `<div style="display:flex; justify-content:space-between; gap:14px; font-size:12px; opacity:0.9;"><span>• ${escapeHtml(c)}</span><span style="color:#16a34a;">+${formatCurrency(v)}</span></div>`
+              )
+              .join('');
+            incHtml = `<div style="margin-top:6px; padding-top:5px; border-top:1px dashed ${tc.tooltipBorder};"><div style="font-size:11.5px; opacity:0.75; margin-bottom:2px;">รายละเอียดหมวดรายรับวันนี้:</div>${topInc}</div>`;
+          }
           const cats = dayCatMap.get(dateStr);
           let catHtml = '';
           if (cats && cats.size > 0) {
@@ -2143,7 +2201,7 @@ export function createDashboardView() {
               .join('');
             catHtml = `<div style="margin-top:6px; padding-top:5px; border-top:1px dashed ${tc.tooltipBorder};"><div style="font-size:11.5px; opacity:0.75; margin-bottom:2px;">รายละเอียดหมวดรายจ่ายวันนี้:</div>${topCats}</div>`;
           }
-          return `<div style="font-weight:700; margin-bottom:4px;">📅 ${escapeHtml(dateStr)}</div>${pillarLines}${catHtml}`;
+          return `<div style="font-weight:700; margin-bottom:4px;">📅 ${escapeHtml(dateStr)}</div>${pillarLines}${incHtml}${catHtml}`;
         },
       },
       legend: { bottom: 0, textStyle: { color: tc.muted } },

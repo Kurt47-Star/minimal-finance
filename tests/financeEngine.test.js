@@ -194,6 +194,23 @@ describe('Wallet Balances, Savings Pool, and Cross-Wallet Transfers', () => {
     ]);
     expect(classifySavingsTxKind({ type: 'รายจ่าย', category: 'อาหาร', note: '' })).toBeNull();
   });
+
+  it('returns incomeRows with mainCat and subCat from computeDashboardMetrics', () => {
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-12-01 09:00:00', 'รายรับ', 'เงินเดือน: เงินเดือนประจำ', 25000, 'เงินเดือน', '🏦 กรุงไทย', ''],
+      ['2026-12-10 14:00:00', 'รายรับ', 'รายได้เสริม: ฟรีแลนซ์', 3500, 'ออกแบบเว็บ', '🏦 กรุงไทย', ''],
+      ['2026-12-11 10:00:00', '🤝 รับคืนเงินทดจ่าย', 'ลูกหนี้: นนท์', 500, 'คืนค่าข้าว', '🏦 กรุงไทย', ''],
+    ]);
+
+    const m = computeDashboardMetrics(txs);
+    expect(m.income).toBe(28500);
+    expect(m.incomeRows).toHaveLength(2);
+    expect(m.incomeRows[0].mainCat).toBe('เงินเดือน');
+    expect(m.incomeRows[0].subCat).toBe('เงินเดือนประจำ');
+    expect(m.incomeRows[1].mainCat).toBe('รายได้เสริม');
+    expect(m.incomeRows[1].subCat).toBe('ฟรีแลนซ์');
+  });
 });
 
 describe('EMI Schedule (0% and Positive Interest)', () => {
