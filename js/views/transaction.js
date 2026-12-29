@@ -30,9 +30,9 @@ const TX_TYPES = [
 
 const SAVINGS_ACTIONS = [
   { value: 'เงินออม', label: '📥 ฝากเงินออม' },
-  { value: 'ถอนเงินออม', label: '🔓 ถอนเงินออม' },
-  { value: 'กู้เงินออม', label: '🏦 กู้เงินออม' },
-  { value: 'คืนเงินกู้ออม', label: '♻️ คืนเงินกู้ออม' },
+  { value: 'ถอนเงินออม', label: '🔓 ถอนเงินออม (ถอนมาใช้เลย ไม่ต้องคืน)' },
+  { value: 'กู้เงินออม', label: '🏦 กู้เงินออม (ยืมมาใช้ ต้องคืน)' },
+  { value: 'คืนเงินกู้ออม', label: '♻️ คืนเงินกู้ออม (คืนยอดที่กู้ไว้)' },
 ];
 
 export function createTransactionView() {

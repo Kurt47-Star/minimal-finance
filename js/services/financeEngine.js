@@ -444,20 +444,52 @@ export function computeDashboardMetrics(cycleTransactions) {
   };
 }
 
+export function classifySavingsTxKind(tx) {
+  const t = String(tx?.type || '');
+  const c = String(tx?.category || '');
+  const n = String(tx?.note || '');
+  if (/ถอน.*ออม|ออม.*ถอน/i.test(t)) return 'withdraw';
+  if (/คืน.*กู้|กู้.*คืน/i.test(t)) return 'repay';
+  if (/กู้.*ออม|ออม.*กู้/i.test(t)) return 'loan';
+  const depTypeRe = /ออม|save|saving/i;
+  const depCatRe = /ฝากออม|ออมเงิน|เงินออม|เก็บออม|aomsin|ออมสิน/i;
+  const depNoteRe = /ออมสิน|aomsin|เงินออม/i;
+  const depExcludeRe = /ถอน|กู้|คืน|รายจ่าย|โอนย้าย|transfer|ปรับยอด|เงินทดจ่าย/i;
+  if ((depTypeRe.test(t) || depCatRe.test(c) || depNoteRe.test(n)) && !depExcludeRe.test(t)) {
+    return 'deposit';
+  }
+  return null;
+}
+
 /**
- * Compute cycle-by-cycle Savings & Investments comparison across all cycles.
+ * Compute cycle-by-cycle Savings & Investments comparison across all cycles,
+ * including breakdown of withdrawals (ถอนมาใช้เลย) vs loans (กู้ต้องคืน).
  */
 export function computeCycleComparison(transactions, cycles) {
   const rows = [];
   for (const c of cycles || []) {
     const { cycleTransactions } = filterTransactionsByCycle(transactions, c);
     const metrics = computeDashboardMetrics(cycleTransactions);
+    const sav = metrics.savingsDetail;
+    const savingsTransactions = cycleTransactions
+      .map((tx) => {
+        const kind = classifySavingsTxKind(tx);
+        return kind ? { ...tx, savingsKind: kind, cycleName: c.name } : null;
+      })
+      .filter(Boolean);
+
     rows.push({
       name: c.name,
       status: c.status,
       income: metrics.income,
       expenses: metrics.expenses,
       savings: metrics.savingsFlow,
+      savingsDeposits: sav.deposits,
+      savingsWithdrawals: sav.withdrawals,
+      savingsLoans: sav.loans,
+      savingsRepayments: sav.repayments,
+      savingsLoanNet: sav.outstandingLoan,
+      savingsTransactions,
       investments: metrics.investments,
       netCashflow: round2(metrics.income - metrics.expenses),
     });

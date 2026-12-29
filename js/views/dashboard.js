@@ -116,6 +116,8 @@ export function createDashboardView() {
     pieLevel: 'mainCat', // 'mainCat' | 'subCat'
     treemapMainFilter: 'ALL',
     drillTab: 'both', // 'treemap' | 'periodic' | 'both'
+    savingsLedgerOpen: false,
+    savingsLedgerFilter: 'outflows', // 'outflows' | 'withdraw' | 'loan' | 'repay' | 'deposit' | 'all'
     pendingScrollChartId: null,
   };
 
@@ -1255,7 +1257,51 @@ export function createDashboardView() {
         <!-- #9 Cycle-by-Cycle Savings & Investments Comparison -->
         ${
           isVisible('cycle_wealth')
-            ? `
+            ? (() => {
+                const allSavingsTxs = cycleComparison
+                  .flatMap((c) => c.savingsTransactions || [])
+                  .sort((a, b) => String(b.dateStr || '').localeCompare(String(a.dateStr || '')));
+                const totalWithdrawn = cycleComparison.reduce((s, c) => s + (c.savingsWithdrawals || 0), 0);
+                const totalLoaned = cycleComparison.reduce((s, c) => s + (c.savingsLoans || 0), 0);
+                const totalRepaid = cycleComparison.reduce((s, c) => s + (c.savingsRepayments || 0), 0);
+                const outstandingLoan = Math.max(0, totalLoaned - totalRepaid);
+
+                const filteredSavTxs = allSavingsTxs.filter((tx) => {
+                  if (local.savingsLedgerFilter === 'all') return true;
+                  if (local.savingsLedgerFilter === 'outflows') {
+                    return tx.savingsKind === 'withdraw' || tx.savingsKind === 'loan';
+                  }
+                  return tx.savingsKind === local.savingsLedgerFilter;
+                });
+
+                const kindMeta = {
+                  withdraw: {
+                    label: '🔓 ถอนใช้เลย (ไม่ต้องคืน)',
+                    badge: 'badge-expense',
+                    amtClass: 'text-expense',
+                    sign: '-',
+                  },
+                  loan: {
+                    label: '🏦 กู้เงินออม (ต้องคืน)',
+                    badge: 'badge-warning',
+                    amtClass: 'text-warning',
+                    sign: '-',
+                  },
+                  repay: {
+                    label: '♻️ คืนเงินกู้ออม',
+                    badge: 'badge-income',
+                    amtClass: 'text-income',
+                    sign: '+',
+                  },
+                  deposit: {
+                    label: '📥 ฝากเงินออม',
+                    badge: 'badge-savings',
+                    amtClass: 'text-savings',
+                    sign: '+',
+                  },
+                };
+
+                return `
           <section id="dash-chart-cycle_wealth" class="card stack-sm">
             <div class="card-header" style="margin-bottom:0;">
               <div>
@@ -1263,7 +1309,7 @@ export function createDashboardView() {
                   <span class="badge badge-savings">กราฟ #9</span>
                   <h2 class="card-title">📈 แนวโน้มเงินออม & เงินลงทุนข้ามรอบบัญชี (Cycle Wealth Trend)</h2>
                 </div>
-                <p class="card-subtitle">ติดตามความสม่ำเสมอของการออมและการลงทุนเปรียบเทียบข้ามแต่ละรอบบัญชี</p>
+                <p class="card-subtitle">แยกยอดออมสุทธิ, 🔓 ถอนมาใช้เลย (ไม่ต้องคืน) และ 🏦 กู้เงินออม (ต้องคืน) ชัดเจนทุกรอบบัญชี</p>
               </div>
               ${hideBtnHtml('cycle_wealth')}
             </div>
@@ -1277,31 +1323,131 @@ export function createDashboardView() {
                       <th>รอบบัญชี</th>
                       <th class="num-col">รายรับ</th>
                       <th class="num-col">รายจ่าย</th>
-                      <th class="num-col">🐷 เงินออม</th>
-                      <th class="num-col">📈 เงินลงทุน</th>
+                      <th class="num-col">🐷 ออมสุทธิ</th>
+                      <th class="num-col" title="ถอนเงินออมมาใช้เลย ไม่ต้องคืน">🔓 ถอนใช้เลย</th>
+                      <th class="num-col" title="กู้เงินออมมาใช้ (ต้องคืน)">🏦 กู้ (ต้องคืน)</th>
+                      <th class="num-col">📈 ลงทุน</th>
                     </tr>
                   </thead>
                   <tbody>
                     ${[...cycleComparison]
                       .reverse()
-                      .map(
-                        (c) => `
+                      .map((c) => {
+                        const wCell =
+                          c.savingsWithdrawals > 0
+                            ? `<span class="text-expense">-${formatCurrency(c.savingsWithdrawals, 0)}</span>`
+                            : `<span class="text-muted">—</span>`;
+                        const lCell =
+                          c.savingsLoans > 0
+                            ? `<span class="text-warning">-${formatCurrency(c.savingsLoans, 0)}</span>${
+                                c.savingsRepayments > 0
+                                  ? `<div style="font-size:10.5px;" class="text-income">คืน +${formatCurrency(c.savingsRepayments, 0)}</div>`
+                                  : ''
+                              }`
+                            : c.savingsRepayments > 0
+                            ? `<span class="text-income">คืน +${formatCurrency(c.savingsRepayments, 0)}</span>`
+                            : `<span class="text-muted">—</span>`;
+                        return `
                       <tr>
                         <td><strong>${escapeHtml(c.name)}</strong> ${c.status === 'ACTIVE' ? '<span class="badge badge-income">ACTIVE</span>' : ''}</td>
                         <td class="num-col mono text-income">${formatCurrency(c.income, 0)}</td>
                         <td class="num-col mono text-expense">${formatCurrency(c.expenses, 0)}</td>
-                        <td class="num-col mono text-savings">${formatCurrency(c.savings, 0)}</td>
+                        <td class="num-col mono ${c.savings < 0 ? 'text-expense' : 'text-savings'}">${formatCurrency(c.savings, 0)}</td>
+                        <td class="num-col mono">${wCell}</td>
+                        <td class="num-col mono">${lCell}</td>
                         <td class="num-col mono text-invest">${formatCurrency(c.investments, 0)}</td>
                       </tr>
-                    `
-                      )
+                    `;
+                      })
                       .join('')}
                   </tbody>
                 </table>
               </div>
             </div>
+
+            <!-- Savings Transactions Breakdown: ถอนใช้เลย vs กู้ (ต้องคืน) -->
+            <div style="border-top:1px solid var(--border-subtle); padding-top:12px; margin-top:4px;">
+              <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                <div class="row-wrap" style="gap:6px;">
+                  <strong style="font-size:13.5px;">🐷 รายการเคลื่อนไหวเงินออม (${allSavingsTxs.length})</strong>
+                  <span class="badge badge-expense mono" title="ถอนเงินออมมาใช้เลย ไม่ต้องคืน">🔓 ถอนใช้เลย: ${formatCurrency(totalWithdrawn, 0)}</span>
+                  <span class="badge badge-warning mono" title="กู้เงินออมที่ต้องคืน">🏦 กู้ (ต้องคืน): ${formatCurrency(totalLoaned, 0)}</span>
+                  ${
+                    totalRepaid > 0
+                      ? `<span class="badge badge-income mono">♻️ คืนแล้ว: ${formatCurrency(totalRepaid, 0)}</span>`
+                      : ''
+                  }
+                  ${
+                    outstandingLoan > 0
+                      ? `<span class="badge badge-danger mono">⏳ ค้างคืน: ${formatCurrency(outstandingLoan, 0)}</span>`
+                      : ''
+                  }
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="btn-toggle-sav-ledger">
+                  ${local.savingsLedgerOpen ? 'ซ่อนรายการ ▲' : 'ดูรายละเอียดรายการ ▼'}
+                </button>
+              </div>
+
+              ${
+                local.savingsLedgerOpen
+                  ? `
+                <div class="stack-sm" style="margin-top:10px;">
+                  <div class="segmented" id="sav-ledger-filter-seg" style="width:fit-content; max-width:100%; overflow-x:auto;">
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'outflows' ? 'active' : ''}" data-sf="outflows">🔥 ถอน & กู้</button>
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'withdraw' ? 'active' : ''}" data-sf="withdraw">🔓 ถอนใช้เลย</button>
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'loan' ? 'active' : ''}" data-sf="loan">🏦 กู้ (ต้องคืน)</button>
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'repay' ? 'active' : ''}" data-sf="repay">♻️ คืนเงินกู้</button>
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'deposit' ? 'active' : ''}" data-sf="deposit">📥 ฝากออม</button>
+                    <button type="button" class="seg-btn ${local.savingsLedgerFilter === 'all' ? 'active' : ''}" data-sf="all">ทั้งหมด</button>
+                  </div>
+                  ${
+                    filteredSavTxs.length === 0
+                      ? `<div class="empty-state" style="padding:18px;">ไม่มีรายการเงินออมในตัวกรองที่เลือก</div>`
+                      : `
+                    <div class="table-wrap" style="max-height:300px; overflow-y:auto;">
+                      <table class="data-table">
+                        <thead>
+                          <tr>
+                            <th>วันที่</th>
+                            <th>รอบบัญชี</th>
+                            <th>ประเภท</th>
+                            <th>เป้าหมาย / รายละเอียด</th>
+                            <th>กระเป๋า</th>
+                            <th class="num-col">จำนวนเงิน</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${filteredSavTxs
+                            .map((tx) => {
+                              const km = kindMeta[tx.savingsKind] || kindMeta.deposit;
+                              const descText = tx.note
+                                ? `${tx.category} — ${tx.note}`
+                                : tx.category;
+                              return `
+                            <tr>
+                              <td class="mono" style="font-size:12px; white-space:nowrap;">${escapeHtml(String(tx.dateStr || '').slice(0, 16))}</td>
+                              <td style="font-size:12px; white-space:nowrap;">${escapeHtml(tx.cycleName || '')}</td>
+                              <td style="white-space:nowrap;"><span class="badge ${km.badge}">${km.label}</span></td>
+                              <td>${escapeHtml(descText)}</td>
+                              <td style="white-space:nowrap;">${escapeHtml(tx.wallet)}</td>
+                              <td class="num-col mono ${km.amtClass}"><strong>${km.sign}${formatCurrency(tx.amount, 0)}</strong></td>
+                            </tr>
+                          `;
+                            })
+                            .join('')}
+                        </tbody>
+                      </table>
+                    </div>
+                  `
+                  }
+                </div>
+              `
+                  : ''
+              }
+            </div>
           </section>
-        `
+        `;
+              })()
             : ''
         }
 
@@ -1712,6 +1858,18 @@ export function createDashboardView() {
     });
 
     // Budget editor bindings (Main Category + Sub-category + Amount)
+    container.querySelector('#btn-toggle-sav-ledger')?.addEventListener('click', () => {
+      local.savingsLedgerOpen = !local.savingsLedgerOpen;
+      render(container, store.getState());
+    });
+
+    container.querySelector('#sav-ledger-filter-seg')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-sf]');
+      if (!btn) return;
+      local.savingsLedgerFilter = btn.dataset.sf;
+      render(container, store.getState());
+    });
+
     container.querySelector('#btn-toggle-budget-editor')?.addEventListener('click', () => {
       local.budgetEditorOpen = !local.budgetEditorOpen;
       render(container, store.getState());
@@ -2152,13 +2310,28 @@ export function createDashboardView() {
   function renderCycleComparisonChart(el, rows) {
     const tc = getThemeColors();
     mountChart(el, 'cycleCompare', {
-      color: ['#0284c7', '#d97706'],
+      color: ['#0284c7', '#d97706', '#fb7185', '#a855f7'],
       tooltip: {
         trigger: 'axis',
         backgroundColor: tc.tooltipBg,
         borderColor: tc.tooltipBorder,
         textStyle: { color: tc.text },
-        valueFormatter: (v) => formatCurrency(v, 0),
+        formatter: (params) => {
+          const idx = params?.[0]?.dataIndex ?? 0;
+          const row = rows[idx];
+          if (!row) return '';
+          const lines = [`<strong>${escapeHtml(row.name)}</strong>`];
+          lines.push(`🐷 เงินออมสุทธิ: <b>${formatCurrency(row.savings, 0)}</b>`);
+          if (row.savingsDeposits > 0) lines.push(`&nbsp;&nbsp;📥 ฝากออม: +${formatCurrency(row.savingsDeposits, 0)}`);
+          if (row.savingsWithdrawals > 0)
+            lines.push(`&nbsp;&nbsp;🔓 ถอนใช้เลย (ไม่ต้องคืน): -${formatCurrency(row.savingsWithdrawals, 0)}`);
+          if (row.savingsLoans > 0)
+            lines.push(`&nbsp;&nbsp;🏦 กู้เงินออม (ต้องคืน): -${formatCurrency(row.savingsLoans, 0)}`);
+          if (row.savingsRepayments > 0)
+            lines.push(`&nbsp;&nbsp;♻️ คืนเงินกู้ออม: +${formatCurrency(row.savingsRepayments, 0)}`);
+          lines.push(`📈 เงินลงทุน: <b>${formatCurrency(row.investments, 0)}</b>`);
+          return lines.join('<br/>');
+        },
       },
       legend: { bottom: 0, textStyle: { color: tc.muted } },
       grid: { top: 20, left: 56, right: 16, bottom: 44 },
@@ -2175,18 +2348,32 @@ export function createDashboardView() {
       },
       series: [
         {
-          name: '🐷 เงินออม',
+          name: '🐷 ออมสุทธิ',
           type: 'bar',
-          barMaxWidth: 28,
+          barMaxWidth: 24,
           itemStyle: { borderRadius: [6, 6, 0, 0] },
           data: rows.map((r) => r.savings),
         },
         {
-          name: '📈 เงินลงทุน',
+          name: '📈 ลงทุน',
           type: 'bar',
-          barMaxWidth: 28,
+          barMaxWidth: 24,
           itemStyle: { borderRadius: [6, 6, 0, 0] },
           data: rows.map((r) => r.investments),
+        },
+        {
+          name: '🔓 ถอนใช้เลย',
+          type: 'bar',
+          barMaxWidth: 18,
+          itemStyle: { borderRadius: [0, 0, 5, 5] },
+          data: rows.map((r) => (r.savingsWithdrawals > 0 ? -r.savingsWithdrawals : 0)),
+        },
+        {
+          name: '🏦 กู้ (ต้องคืน)',
+          type: 'bar',
+          barMaxWidth: 18,
+          itemStyle: { borderRadius: [0, 0, 5, 5] },
+          data: rows.map((r) => (r.savingsLoans > 0 ? -r.savingsLoans : 0)),
         },
       ],
     });

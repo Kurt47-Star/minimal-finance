@@ -5,7 +5,9 @@ import {
   analyzeSpendingTrendsAndRecommendations,
   calculateEmiSchedule,
   calculateSavingsMetrics,
+  classifySavingsTxKind,
   computeCategoryDeltaVsPrevCycle,
+  computeCycleComparison,
   computeDailyCashflowSeries,
   computeDashboardMetrics,
   computeDayOfWeekPattern,
@@ -161,6 +163,36 @@ describe('Wallet Balances, Savings Pool, and Cross-Wallet Transfers', () => {
     // Re-encoding replaces existing tag instead of duplicating
     expect(encodeReceivableDescWithGoal(encoded, 'ท่องเที่ยว')).toBe('ค่าตั๋วเครื่องบิน [Goal: ท่องเที่ยว]');
     expect(parseReceivableGoal('ค่าหมูกระทะ')).toEqual({ cleanDesc: 'ค่าหมูกระทะ', goalName: '' });
+  });
+
+  it('breaks down savings withdrawals (ถอนใช้เลย) vs loans (กู้ต้องคืน) per cycle in computeCycleComparison', () => {
+    const txs = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-10-02 10:00:00', 'เงินออม', 'บริหารเงินออม: ฝากเงินเพิ่ม [Emergency Fund]', 1000, 'ออมต้นเดือน', '🏦 กรุงไทย', ''],
+      ['2026-10-10 12:00:00', 'ถอนเงินออม', 'บริหารเงินออม: เบิกออกมาใช้ [ท่องเที่ยว]', 2000, 'ถอนไปเที่ยว', '🏦 กรุงไทย', ''],
+      ['2026-10-15 15:00:00', 'กู้เงินออม', 'บริหารเงินออม: กู้เงินออม [Emergency Fund]', 1500, 'ยืมจ่ายค่าซ่อมรถ', '🏦 กรุงไทย', ''],
+      ['2026-10-25 18:00:00', 'คืนเงินกู้ออม', 'บริหารเงินออม: คืนเงินกู้ออม [Emergency Fund]', 500, 'คืนงวดแรก', '🏦 กรุงไทย', ''],
+    ]);
+    const cycles = [
+      { id: 'c1', name: 'October 2026', start: '2026-10-01 00:00:00', end: '2026-10-31 23:59:59', status: 'CLOSED' },
+    ];
+
+    const comp = computeCycleComparison(txs, cycles);
+    expect(comp).toHaveLength(1);
+    expect(comp[0].savingsDeposits).toBe(1000);
+    expect(comp[0].savingsWithdrawals).toBe(2000);
+    expect(comp[0].savingsLoans).toBe(1500);
+    expect(comp[0].savingsRepayments).toBe(500);
+    expect(comp[0].savingsLoanNet).toBe(1000);
+    expect(comp[0].savings).toBe(-2000); // 1000 + 500 - 2000 - 1500
+    expect(comp[0].savingsTransactions).toHaveLength(4);
+    expect(comp[0].savingsTransactions.map((t) => t.savingsKind)).toEqual([
+      'deposit',
+      'withdraw',
+      'loan',
+      'repay',
+    ]);
+    expect(classifySavingsTxKind({ type: 'รายจ่าย', category: 'อาหาร', note: '' })).toBeNull();
   });
 });
 
