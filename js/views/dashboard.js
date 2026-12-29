@@ -239,8 +239,8 @@ export function createDashboardView() {
     const isRecommended = (id) => advisor.recommendedChartIds.includes(id);
     const catalogById = new Map(DASHBOARD_CHART_CATALOG.map((c) => [c.id, c]));
 
-    if (!local.budgetDraft) {
-      local.budgetDraft = state.budgets.map((b) => ({ ...b }));
+    if (!local.budgetEditorOpen || !Array.isArray(local.budgetDraft)) {
+      local.budgetDraft = (state.budgets || []).map((b) => ({ ...b }));
     }
 
     // Periodic bar filter options
@@ -1015,9 +1015,18 @@ export function createDashboardView() {
                     </tbody>
                   </table>
                 </div>
-                <div class="row-between">
-                  <button type="button" class="btn btn-sm" id="btn-budget-add">➕ เพิ่มหมวดงบประมาณ</button>
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-budget-save">💾 บันทึกงบประมาณ</button>
+                <div class="row-between" style="gap:8px; flex-wrap:wrap;">
+                  <div class="row-wrap" style="gap:6px;">
+                    <button type="button" class="btn btn-sm" id="btn-budget-add">➕ เพิ่ม 1 แถว</button>
+                    <button type="button" class="btn btn-sm" id="btn-budget-add-3">➕ เพิ่ม 3 แถว</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-budget-add-missing" title="เพิ่มทุกหมวดหลักที่ยังไม่ได้ตั้งงบ">✨ เพิ่มทุกหมวดที่ยังไม่มีงบ</button>
+                  </div>
+                  <div class="row-wrap" style="gap:6px;">
+                    <button type="button" class="btn btn-ghost btn-sm" id="btn-budget-cancel">ยกเลิก</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="btn-budget-save">
+                      💾 บันทึกทั้งหมดลง Sheets ทีเดียว (${local.budgetDraft.length} หมวด)
+                    </button>
+                  </div>
                 </div>
               </div>
             `
@@ -2004,26 +2013,80 @@ export function createDashboardView() {
         render(container, store.getState());
       });
     });
+    const getBudgetMainCandidates = () => {
+      const mains = Object.keys(state.categoryDict?.['💸 รายจ่าย'] || {});
+      return mains.length > 0 ? mains : ['อาหาร/เครื่องดื่ม'];
+    };
+
+    const appendBudgetRows = (count = 1) => {
+      if (!Array.isArray(local.budgetDraft)) {
+        local.budgetDraft = (store.getState().budgets || []).map((b) => ({ ...b }));
+      }
+      const mains = getBudgetMainCandidates();
+      const usedMains = new Set(local.budgetDraft.map((b) => parseBudgetTarget(b.targetCategory).main));
+      const unused = mains.filter((m) => !usedMains.has(m));
+
+      for (let i = 0; i < count; i += 1) {
+        const nextMain = unused[i] || mains[(local.budgetDraft.length + i) % mains.length] || 'อาหาร/เครื่องดื่ม';
+        local.budgetDraft.push({
+          targetCategory: nextMain,
+          budgetAmount: 3000,
+        });
+      }
+      render(container, store.getState());
+    };
+
     container.querySelector('#btn-budget-add')?.addEventListener('click', () => {
-      const defaultMain = Object.keys(state.categoryDict?.['💸 รายจ่าย'] || {})[0] || 'อาหาร/เครื่องดื่ม';
-      local.budgetDraft.push({
-        targetCategory: defaultMain,
-        budgetAmount: 3000,
-      });
+      appendBudgetRows(1);
+    });
+
+    container.querySelector('#btn-budget-add-3')?.addEventListener('click', () => {
+      appendBudgetRows(3);
+    });
+
+    container.querySelector('#btn-budget-add-missing')?.addEventListener('click', () => {
+      if (!Array.isArray(local.budgetDraft)) {
+        local.budgetDraft = (store.getState().budgets || []).map((b) => ({ ...b }));
+      }
+      const mains = getBudgetMainCandidates();
+      const usedMains = new Set(local.budgetDraft.map((b) => parseBudgetTarget(b.targetCategory).main));
+      const missing = mains.filter((m) => !usedMains.has(m));
+      if (missing.length === 0) {
+        showToast('มีครบทุกหมวดหมู่หลักในตารางแล้ว (กด "➕ เพิ่ม 1 แถว" เพื่อเพิ่มงบย่อยเพิ่มได้)', 'info', 2500);
+        return;
+      }
+      for (const m of missing) {
+        local.budgetDraft.push({ targetCategory: m, budgetAmount: 3000 });
+      }
+      render(container, store.getState());
+      showToast(`เพิ่ม ${missing.length} หมวดที่ยังไม่มีงบลงตารางแล้ว — ปรับยอดแล้วกดบันทึกทีเดียวได้เลย`, 'success', 2600);
+    });
+
+    container.querySelector('#btn-budget-cancel')?.addEventListener('click', () => {
+      local.budgetEditorOpen = false;
+      local.budgetDraft = null;
       render(container, store.getState());
     });
+
     container.querySelector('#btn-budget-save')?.addEventListener('click', async () => {
+      const saveBtn = container.querySelector('#btn-budget-save');
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = '⏳ กำลังบันทึกลง Sheets...';
+      }
       try {
         const draft = Array.isArray(local.budgetDraft)
           ? local.budgetDraft
           : (store.getState().budgets || []).map((b) => ({ ...b }));
+        const validCount = draft.filter((b) => String(b.targetCategory || '').trim() !== '').length;
         await store.saveBudgetsTable(draft);
         local.budgetDraft = null;
         local.budgetEditorOpen = false;
         render(container, store.getState());
-        showToast('บันทึกงบประมาณเรียบร้อยแล้ว!', 'success');
+        showToast(`บันทึกงบประมาณทั้งหมด ${validCount} หมวดลง Google Sheets ทีเดียวเรียบร้อย!`, 'success');
       } catch (err) {
         showToast(`บันทึกงบประมาณไม่สำเร็จ: ${err.message}`, 'error');
+        render(container, store.getState());
       }
     });
 

@@ -985,7 +985,7 @@ class AppStore {
       }));
     const rows = sheetsClient.toSheetRows('budgets', records);
     await sheetsClient.replaceSheet('budgets', rows);
-    await this.syncAll({ forceRefresh: true });
+    await this.syncAll({ forceRefresh: false });
   }
 
   async saveWalletsTable(walletNames) {
