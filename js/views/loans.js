@@ -360,6 +360,7 @@ export function createLoansView() {
       try {
         await store.createLoan({ title, principal, annualRate, months, sourceGoal, recvWallet });
         local.draft = null;
+        render(container, store.getState());
         showToast(`เปิดสัญญา "${title}" หักจาก ${sourceGoal} เรียบร้อย!`, 'success');
       } catch (err) {
         showToast(`เปิดสัญญาไม่สำเร็จ: ${err.message}`, 'error');
@@ -394,6 +395,7 @@ export function createLoansView() {
         });
         local.draft = null;
         local.allowEarlyPay = false;
+        render(container, store.getState());
         if (res) {
           showToast(
             `ชำระงวดที่ ${res.nextPaidCount} สำเร็จ! คืน ${formatCurrency(res.goalReturnAmt)} กลับเข้า "${selLoan.sourceGoal}"`,
@@ -405,11 +407,21 @@ export function createLoansView() {
       }
     });
 
+    const ensureLoanDraft = () => {
+      if (!Array.isArray(local.draft)) {
+        local.draft = (store.getState().loans || []).map((l) => ({ ...l }));
+      }
+      return local.draft;
+    };
+
     // Editor bindings
     const bindField = (sel, prop, isNum = false) => {
       container.querySelectorAll(sel).forEach((el) => {
         el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => {
-          local.draft[Number(el.dataset.idx)][prop] = isNum ? Number(el.value) || 0 : el.value;
+          const draft = ensureLoanDraft();
+          if (draft[Number(el.dataset.idx)]) {
+            draft[Number(el.dataset.idx)][prop] = isNum ? Number(el.value) || 0 : el.value;
+          }
         });
       });
     };
@@ -423,15 +435,18 @@ export function createLoansView() {
 
     container.querySelectorAll('.l-del').forEach((btn) => {
       btn.addEventListener('click', () => {
-        local.draft.splice(Number(btn.dataset.idx), 1);
+        const draft = ensureLoanDraft();
+        draft.splice(Number(btn.dataset.idx), 1);
         render(container, store.getState());
       });
     });
 
     container.querySelector('#btn-loans-save')?.addEventListener('click', async () => {
       try {
-        await store.saveLoansTable(local.draft);
+        const draft = ensureLoanDraft();
+        await store.saveLoansTable(draft);
         local.draft = null;
+        render(container, store.getState());
         showToast('บันทึกตารางสัญญาเงินกู้เรียบร้อย!', 'success');
       } catch (err) {
         showToast(`บันทึกสัญญาไม่สำเร็จ: ${err.message}`, 'error');

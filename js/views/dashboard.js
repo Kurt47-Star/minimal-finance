@@ -2014,9 +2014,13 @@ export function createDashboardView() {
     });
     container.querySelector('#btn-budget-save')?.addEventListener('click', async () => {
       try {
-        await store.saveBudgetsTable(local.budgetDraft);
+        const draft = Array.isArray(local.budgetDraft)
+          ? local.budgetDraft
+          : (store.getState().budgets || []).map((b) => ({ ...b }));
+        await store.saveBudgetsTable(draft);
         local.budgetDraft = null;
         local.budgetEditorOpen = false;
+        render(container, store.getState());
         showToast('บันทึกงบประมาณเรียบร้อยแล้ว!', 'success');
       } catch (err) {
         showToast(`บันทึกงบประมาณไม่สำเร็จ: ${err.message}`, 'error');

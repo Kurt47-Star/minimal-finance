@@ -189,50 +189,66 @@ export function createGoalsView() {
       try {
         await store.addGoal({ icon, name, target, saved, priority });
         local.draft = null;
+        render(container, store.getState());
         showToast(`เพิ่มเป้าหมาย "${name}" เรียบร้อยแล้ว!`, 'success');
       } catch (err) {
         showToast(`เพิ่มเป้าหมายไม่สำเร็จ: ${err.message}`, 'error');
       }
     });
 
+    const ensureDraft = () => {
+      if (!Array.isArray(local.draft)) {
+        local.draft = (store.getState().goals || []).map((g) => ({ ...g }));
+      }
+      return local.draft;
+    };
+
     // Bind inline editor
     container.querySelectorAll('.g-icon').forEach((el) => {
       el.addEventListener('input', () => {
-        local.draft[Number(el.dataset.idx)].icon = el.value;
+        const draft = ensureDraft();
+        if (draft[Number(el.dataset.idx)]) draft[Number(el.dataset.idx)].icon = el.value;
       });
     });
     container.querySelectorAll('.g-name').forEach((el) => {
       el.addEventListener('input', () => {
-        local.draft[Number(el.dataset.idx)].name = el.value;
+        const draft = ensureDraft();
+        if (draft[Number(el.dataset.idx)]) draft[Number(el.dataset.idx)].name = el.value;
       });
     });
     container.querySelectorAll('.g-target').forEach((el) => {
       el.addEventListener('input', () => {
-        local.draft[Number(el.dataset.idx)].target = Number(el.value) || 0;
+        const draft = ensureDraft();
+        if (draft[Number(el.dataset.idx)]) draft[Number(el.dataset.idx)].target = Number(el.value) || 0;
       });
     });
     container.querySelectorAll('.g-saved').forEach((el) => {
       el.addEventListener('input', () => {
-        local.draft[Number(el.dataset.idx)].saved = Number(el.value) || 0;
+        const draft = ensureDraft();
+        if (draft[Number(el.dataset.idx)]) draft[Number(el.dataset.idx)].saved = Number(el.value) || 0;
       });
     });
     container.querySelectorAll('.g-pri').forEach((el) => {
       el.addEventListener('change', () => {
-        local.draft[Number(el.dataset.idx)].priority = el.value;
+        const draft = ensureDraft();
+        if (draft[Number(el.dataset.idx)]) draft[Number(el.dataset.idx)].priority = el.value;
       });
     });
     container.querySelectorAll('.g-del').forEach((btn) => {
       btn.addEventListener('click', () => {
-        local.draft.splice(Number(btn.dataset.idx), 1);
+        const draft = ensureDraft();
+        draft.splice(Number(btn.dataset.idx), 1);
         render(container, store.getState());
       });
     });
 
     container.querySelector('#btn-goals-save')?.addEventListener('click', async () => {
       try {
-        const valid = local.draft.filter((g) => String(g.name || '').trim() !== '');
+        const draft = ensureDraft();
+        const valid = draft.filter((g) => String(g.name || '').trim() !== '');
         await store.saveGoalsTable(valid);
         local.draft = null;
+        render(container, store.getState());
         showToast('บันทึกการเปลี่ยนแปลงเป้าหมายเรียบร้อย!', 'success');
       } catch (err) {
         showToast(`บันทึกเป้าหมายไม่สำเร็จ: ${err.message}`, 'error');
