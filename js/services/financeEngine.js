@@ -516,22 +516,50 @@ export function cleanTypeName(typeStr) {
   return t || 'อื่นๆ';
 }
 
+export function parseBudgetTarget(targetCategory) {
+  const raw = String(targetCategory || '').trim();
+  if (!raw) return { main: '', subs: [] };
+  const idx = raw.indexOf(':');
+  if (idx < 0) return { main: raw, subs: [] };
+  const main = raw.slice(0, idx).trim();
+  const subPart = raw.slice(idx + 1).trim();
+  if (!subPart || subPart.toUpperCase() === 'ALL') {
+    return { main, subs: [] };
+  }
+  const subs = [...new Set(subPart.split(',').map((s) => s.trim()).filter(Boolean))];
+  return { main, subs };
+}
+
+export function formatBudgetTarget(main, subs = []) {
+  const cleanMain = String(main || '').trim();
+  const cleanSubs = [...new Set((subs || []).map((s) => String(s || '').trim()).filter(Boolean))];
+  if (!cleanMain) return '';
+  if (cleanSubs.length === 0) return cleanMain;
+  return `${cleanMain}: ${cleanSubs.join(', ')}`;
+}
+
 /**
  * Compute Smart Budget Tracker progress for configured budgets.
+ * Supports whole main category ("อาหาร/เครื่องดื่ม"), single sub ("อาหาร/เครื่องดื่ม: กาแฟ/ชา"),
+ * and multiple sub-categories ("อาหาร/เครื่องดื่ม: ข้าวเช้า, ข้าวเที่ยง, ข้าวเย็น").
  */
 export function evaluateBudgets(expenseRows, budgets) {
   return (budgets || [])
     .filter((b) => String(b.targetCategory || '').trim() !== '')
     .map((b) => {
       const target = String(b.targetCategory).trim();
+      const { main, subs } = parseBudgetTarget(target);
+      const subSet = new Set(subs);
       const budgetAmt = Number(b.budgetAmount) || 0;
       let spent = 0;
 
       for (const tx of expenseRows || []) {
-        if (target.includes(':')) {
-          if (tx.category === target) spent += Number(tx.amount) || 0;
-        } else {
-          if (tx.mainCat === target || tx.category === target) spent += Number(tx.amount) || 0;
+        if (subs.length > 0) {
+          if (tx.mainCat === main && subSet.has(tx.subCat)) {
+            spent += Number(tx.amount) || 0;
+          }
+        } else if (tx.mainCat === main || tx.category === main) {
+          spent += Number(tx.amount) || 0;
         }
       }
 
@@ -544,6 +572,8 @@ export function evaluateBudgets(expenseRows, budgets) {
 
       return {
         targetCategory: target,
+        mainCategory: main,
+        subCategories: subs,
         budgetAmount: budgetAmt,
         spent,
         remaining,

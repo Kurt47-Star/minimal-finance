@@ -18,8 +18,10 @@ import {
   evaluateBudgets,
   filterTransactionsByCycle,
   findMatchingAdvanceRow,
+  formatBudgetTarget,
   isSavingsWallet,
   normalizeTransactions,
+  parseBudgetTarget,
   parseReceivableGoal,
 } from '../js/services/financeEngine.js';
 import {
@@ -210,6 +212,40 @@ describe('Wallet Balances, Savings Pool, and Cross-Wallet Transfers', () => {
     expect(m.incomeRows[0].subCat).toBe('เงินเดือนประจำ');
     expect(m.incomeRows[1].mainCat).toBe('รายได้เสริม');
     expect(m.incomeRows[1].subCat).toBe('ฟรีแลนซ์');
+  });
+
+  it('evaluates Smart Budgets with multiple comma-separated sub-categories accurately', () => {
+    const target = formatBudgetTarget('อาหาร/เครื่องดื่ม', ['ข้าวเช้า', 'ข้าวเที่ยง', 'ข้าวเย็น']);
+    expect(target).toBe('อาหาร/เครื่องดื่ม: ข้าวเช้า, ข้าวเที่ยง, ข้าวเย็น');
+    expect(parseBudgetTarget(target)).toEqual({
+      main: 'อาหาร/เครื่องดื่ม',
+      subs: ['ข้าวเช้า', 'ข้าวเที่ยง', 'ข้าวเย็น'],
+    });
+    expect(parseBudgetTarget('อาหาร/เครื่องดื่ม')).toEqual({
+      main: 'อาหาร/เครื่องดื่ม',
+      subs: [],
+    });
+
+    const expRows = normalizeTransactions([
+      ['วันที่', 'ประเภท', 'หมวดหมู่', 'จำนวนเงิน', 'รายละเอียด', 'กระเป๋า', 'รหัสบิล'],
+      ['2026-12-01 08:00:00', 'รายจ่าย', 'อาหาร/เครื่องดื่ม: ข้าวเช้า', 50, '', '🏦 กรุงไทย', ''],
+      ['2026-12-01 12:00:00', 'รายจ่าย', 'อาหาร/เครื่องดื่ม: ข้าวเที่ยง', 80, '', '🏦 กรุงไทย', ''],
+      ['2026-12-01 15:00:00', 'รายจ่าย', 'อาหาร/เครื่องดื่ม: กาแฟ/ชา', 65, '', '🏦 กรุงไทย', ''],
+      ['2026-12-01 19:00:00', 'รายจ่าย', 'อาหาร/เครื่องดื่ม: ข้าวเย็น', 120, '', '🏦 กรุงไทย', ''],
+    ]);
+
+    const evaluated = evaluateBudgets(expRows, [
+      { targetCategory: target, budgetAmount: 300 },
+      { targetCategory: 'อาหาร/เครื่องดื่ม', budgetAmount: 500 },
+    ]);
+
+    // Multi-sub budget counts only ข้าวเช้า + ข้าวเที่ยง + ข้าวเย็น = 250 (excludes กาแฟ/ชา 65)
+    expect(evaluated[0].spent).toBe(250);
+    expect(evaluated[0].remaining).toBe(50);
+    expect(evaluated[0].status).toBe('warn'); // 83.33%
+    // Whole main budget counts all 4 items = 315
+    expect(evaluated[1].spent).toBe(315);
+    expect(evaluated[1].status).toBe('ok');
   });
 });
 

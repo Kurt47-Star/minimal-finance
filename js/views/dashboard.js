@@ -22,6 +22,8 @@ import {
   computeWalletBalances,
   evaluateBudgets,
   filterTransactionsByCycle,
+  formatBudgetTarget,
+  parseBudgetTarget,
 } from '../services/financeEngine.js';
 import { escapeHtml, formatCurrency, formatNumber, round2 } from '../services/formatters.js';
 import { exportCycleToExcel } from '../services/excelExport.js';
@@ -845,27 +847,17 @@ export function createDashboardView() {
                 const expCatDict = state.categoryDict?.['💸 รายจ่าย'] || {};
                 const budgetMainSet = new Set(Object.keys(expCatDict));
                 for (const b of local.budgetDraft || []) {
-                  const main = String(b.targetCategory || '').split(':')[0].trim();
+                  const { main } = parseBudgetTarget(b.targetCategory);
                   if (main) budgetMainSet.add(main);
                 }
                 const budgetMainList = [...budgetMainSet].sort((a, b) => a.localeCompare(b, 'th'));
-
-                const parseBudgetTarget = (target) => {
-                  const raw = String(target || '').trim();
-                  const idx = raw.indexOf(':');
-                  if (idx < 0) return { main: raw || budgetMainList[0] || 'อาหาร/เครื่องดื่ม', sub: 'ALL' };
-                  return {
-                    main: raw.slice(0, idx).trim(),
-                    sub: raw.slice(idx + 1).trim() || 'ALL',
-                  };
-                };
 
                 return `
           <section id="dash-chart-budget_tracker" class="card stack-md">
             <div class="card-header" style="margin-bottom:0;">
               <div>
                 <h2 class="card-title">🛡️ Smart Budget Tracker</h2>
-                <p class="card-subtitle">เทียบยอดใช้จ่ายจริงกับเพดานงบประมาณที่ตั้งไว้ (แก้จำนวนเงิน หมวดหลัก และหมวดย่อยได้ทันที)</p>
+                <p class="card-subtitle">เทียบยอดใช้จ่ายจริงกับเพดานงบประมาณที่ตั้งไว้ (เลือกหมวดย่อยได้หลายหมวดในงบเดียว)</p>
               </div>
               <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                 <button type="button" id="btn-toggle-budget-editor" class="btn btn-sm ${local.budgetEditorOpen ? 'btn-primary' : ''}">
@@ -891,11 +883,24 @@ export function createDashboardView() {
                         : 'badge-income';
                     const statusLabel =
                       b.status === 'over' ? '🚨 เกินงบ' : b.status === 'warn' ? '⚠️ ใกล้เต็มงบ' : '✅ ปกติ';
+                    const parsed = parseBudgetTarget(b.targetCategory);
+                    const subBadgesHtml =
+                      parsed.subs.length > 0
+                        ? `<div class="row-wrap" style="gap:4px; margin-top:4px;">${parsed.subs
+                            .map(
+                              (s) =>
+                                `<span class="badge badge-neutral" style="font-size:10.5px; padding:1px 6px;">${escapeHtml(s)}</span>`
+                            )
+                            .join('')}</div>`
+                        : '';
                     return `
                       <div class="goal-card">
-                        <div class="row-between">
-                          <strong style="font-size:14px;">${escapeHtml(b.targetCategory)}</strong>
-                          <div style="display:flex; align-items:center; gap:4px;">
+                        <div class="row-between" style="align-items:flex-start;">
+                          <div style="min-width:0;">
+                            <strong style="font-size:14px;">${escapeHtml(parsed.main || b.targetCategory)}</strong>
+                            ${subBadgesHtml}
+                          </div>
+                          <div style="display:flex; align-items:center; gap:4px; flex-shrink:0;">
                             <span class="badge ${badgeClass}">${statusLabel} (${b.pct.toFixed(0)}%)</span>
                             <button type="button" class="btn btn-ghost btn-sm btn-edit-budget-card" data-bidx="${idx}" title="แก้ไขงบหมวดนี้" style="padding:2px 6px; font-size:12px;">✏️</button>
                           </div>
@@ -923,29 +928,34 @@ export function createDashboardView() {
                 ? `
               <div id="budget-editor-panel" style="padding:14px; border-radius:12px; background:var(--bg-surface-subtle); border:1px solid var(--border-subtle);" class="stack-sm">
                 <div class="row-between">
-                  <strong style="font-size:13.5px;">⚙️ แก้ไขงบประมาณ (เลือกหมวดหลัก, หมวดย่อย และจำนวนเงิน)</strong>
+                  <strong style="font-size:13.5px;">⚙️ แก้ไขงบประมาณ (เลือกหมวดหลัก, เลือกได้หลายหมวดย่อย และจำนวนเงิน)</strong>
                   <span class="form-hint">ซิงค์ตรงกับชีต Budgets ใน Google Sheets</span>
                 </div>
                 <div class="table-wrap" style="background:var(--bg-surface);">
                   <table class="data-table">
                     <thead>
                       <tr>
-                        <th>หมวดหมู่หลัก</th>
-                        <th>หมวดหมู่ย่อย</th>
-                        <th style="width:160px;">งบประมาณ (บาท)</th>
-                        <th style="width:52px;"></th>
+                        <th style="width:210px;">หมวดหมู่หลัก</th>
+                        <th>หมวดหมู่ย่อย (กดเลือกได้มากกว่า 1 หมวด)</th>
+                        <th style="width:150px;">งบประมาณ (บาท)</th>
+                        <th style="width:48px;"></th>
                       </tr>
                     </thead>
                     <tbody id="budget-editor-body">
                       ${local.budgetDraft
                         .map((b, idx) => {
-                          const { main, sub } = parseBudgetTarget(b.targetCategory);
-                          const subChoices = [...new Set([...(expCatDict[main] || []), ...(sub !== 'ALL' ? [sub] : [])])]
+                          const parsed = parseBudgetTarget(b.targetCategory);
+                          const main = parsed.main || budgetMainList[0] || 'อาหาร/เครื่องดื่ม';
+                          const selectedSubs = parsed.subs;
+                          const selectedSubSet = new Set(selectedSubs);
+                          const isAllSubs = selectedSubs.length === 0;
+                          const subChoices = [...new Set([...(expCatDict[main] || []), ...selectedSubs])]
                             .filter((s) => s && s !== 'ทั่วไป')
                             .sort((a, b) => a.localeCompare(b, 'th'));
+
                           return `
                             <tr>
-                              <td>
+                              <td style="vertical-align:top;">
                                 <select class="table-input b-main" data-idx="${idx}">
                                   ${budgetMainList
                                     .map(
@@ -955,21 +965,47 @@ export function createDashboardView() {
                                     .join('')}
                                 </select>
                               </td>
-                              <td>
-                                <select class="table-input b-sub" data-idx="${idx}">
-                                  <option value="ALL" ${sub === 'ALL' ? 'selected' : ''}>ทุกหมวดย่อย (ทั้งหมวดหลัก)</option>
+                              <td style="vertical-align:top;">
+                                <div class="chip-list b-sub-chips" data-idx="${idx}" style="gap:5px;">
+                                  <button
+                                    type="button"
+                                    class="chip b-sub-chip"
+                                    data-idx="${idx}"
+                                    data-sub="ALL"
+                                    style="font-size:11.5px; padding:3px 9px; ${
+                                      isAllSubs
+                                        ? 'border-color:var(--accent-primary); background:var(--accent-primary-soft); color:var(--accent-primary); font-weight:700;'
+                                        : 'opacity:0.75;'
+                                    }"
+                                  >
+                                    ${isAllSubs ? '✓ ' : ''}ทุกหมวดย่อย
+                                  </button>
                                   ${subChoices
-                                    .map(
-                                      (s) =>
-                                        `<option value="${escapeHtml(s)}" ${s === sub ? 'selected' : ''}>${escapeHtml(s)}</option>`
-                                    )
+                                    .map((s) => {
+                                      const on = selectedSubSet.has(s);
+                                      return `
+                                        <button
+                                          type="button"
+                                          class="chip b-sub-chip"
+                                          data-idx="${idx}"
+                                          data-sub="${escapeHtml(s)}"
+                                          style="font-size:11.5px; padding:3px 9px; ${
+                                            on
+                                              ? 'border-color:var(--accent-primary); background:var(--accent-primary-soft); color:var(--accent-primary); font-weight:700;'
+                                              : ''
+                                          }"
+                                        >
+                                          ${on ? '✓ ' : ''}${escapeHtml(s)}
+                                        </button>
+                                      `;
+                                    })
                                     .join('')}
-                                </select>
+                                </div>
                               </td>
-                              <td>
+                              <td style="vertical-align:top;">
                                 <input type="number" step="100" min="0" class="table-input mono b-amt" data-idx="${idx}" value="${b.budgetAmount}" />
                               </td>
-                              <td>
+                              <td style="vertical-align:top;">
                                 <button type="button" class="btn btn-ghost btn-sm b-del" data-idx="${idx}" title="ลบงบหมวดนี้">✕</button>
                               </td>
                             </tr>
@@ -1935,11 +1971,25 @@ export function createDashboardView() {
       });
     });
 
-    container.querySelectorAll('.b-sub').forEach((sel) => {
-      sel.addEventListener('change', () => {
-        const idx = Number(sel.dataset.idx);
-        const curMain = String(local.budgetDraft[idx].targetCategory || '').split(':')[0].trim();
-        local.budgetDraft[idx].targetCategory = sel.value === 'ALL' ? curMain : `${curMain}: ${sel.value}`;
+    container.querySelectorAll('.b-sub-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.idx);
+        const sub = btn.dataset.sub;
+        const parsed = parseBudgetTarget(local.budgetDraft[idx].targetCategory);
+        const main = parsed.main || Object.keys(state.categoryDict?.['💸 รายจ่าย'] || {})[0] || 'อาหาร/เครื่องดื่ม';
+
+        if (sub === 'ALL') {
+          local.budgetDraft[idx].targetCategory = formatBudgetTarget(main, []);
+        } else {
+          const nextSet = new Set(parsed.subs);
+          if (nextSet.has(sub)) {
+            nextSet.delete(sub);
+          } else {
+            nextSet.add(sub);
+          }
+          local.budgetDraft[idx].targetCategory = formatBudgetTarget(main, [...nextSet]);
+        }
+        render(container, store.getState());
       });
     });
 
